@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-P2A7bMsDPZoXAcrKmIPUZC1NizZPjZO/uV7AJbrlvgM='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-gkW4h9SvJEp4FlNScHrjucHQBHnl3aOQCH5rlQhVV6s='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -448,7 +448,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.5.0";
+        const DGX_VERSION = "1.5.1";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -468,6 +468,7 @@
         const MAX_TRIES = 5; // wrong codes before the link locks
         const MAX_TYPED = 10; // codes the receiver may type in before the page gives up
         const MAX_FILES = 10000; // in one list
+        const PAGE = 500; // rows on screen before there's a button for more
         const LINGER = 60000; // from the last file received to wiping everything
 
         // one byte each, for the words both sides compare
@@ -584,6 +585,19 @@
             const [t, n] = points[0];
             return now - t > 400 ? ((total - n) / (now - t)) * 1000 : 0;
           };
+        }
+
+        // thousands of rows at once freeze a phone
+        function moreRows(n, onMore) {
+          if (n <= 0) return [];
+          return [
+            el(
+              "li",
+              null,
+              el("span", { text: count(n, "more file") }),
+              button("Show more", onMore),
+            ),
+          ];
         }
 
         function progress(done, total, rate) {
@@ -811,8 +825,16 @@
         // ties everything to this exact webrtc connection, so nobody can sit in between and
         // pass the messages on
         function fingerprints(host, guest) {
-          const find = (d) => d.sdp.match(/a=fingerprint:(\S+ \S+)/i)[1].toLowerCase();
-          return find(host) + " " + find(guest);
+          return onePrint(host.sdp) + " " + onePrint(guest.sdp);
+        }
+
+        // with two of them, we and the browser could be looking at different ones
+        function onePrint(sdp) {
+          const all = [...sdp.matchAll(/^a=fingerprint:(.*)$/gim)].map((m) =>
+            m[1].trim().toLowerCase(),
+          );
+          if (new Set(all).size !== 1) throw new Error("expected one fingerprint");
+          return all[0];
         }
 
         // all keys of one connection. needs the link and the code (or the resume token), and
@@ -1099,6 +1121,7 @@
         // public address. this drops everything else from what we send and from what comes in, a
         // public address from the other side would make this browser knock there and show itself
         function localOnly(sdp) {
+          onePrint(sdp);
           return sdp
             .split(/\r?\n/)
             .filter((line) => {
@@ -1165,32 +1188,58 @@
           const out = [b.subarray(0, 2)];
           let turn = 0;
           let i = 2;
-          while (b[i] === 0xff && b[i + 1] !== 0xda) {
-            if (b[i + 1] === 0xff) {
+          for (;;) {
+            if (b[i] !== 0xff) throw new Error("not a jpeg after all");
+            const type = b[i + 1];
+            if (type === 0xff) {
               i++;
               continue;
             }
-            const type = b[i + 1];
+            // some phones hide a second picture or a clip behind the end, that goes too
+            if (type === 0xd9) {
+              out.push(b.subarray(i, i + 2));
+              break;
+            }
             const end = i + 2 + view.getUint16(i + 2);
             const label = tagAt(b, i + 4);
             if (type === 0xe1 && label === "Exif") turn ||= orientation(b.subarray(i + 10, end));
-            // what stays: jfif, color profile, adobe color info and everything that isn't extra
-            const extra = (type >= 0xe0 && type <= 0xef) || type === 0xfe;
-            const keep = type === 0xe0 || type === 0xee || (type === 0xe2 && label === "ICC_");
-            if (!extra || keep) out.push(b.subarray(i, end));
+            // what stays: jfif without its thumbnail, color profile, adobe color info and everything
+            // that isn't extra
+            if (type === 0xe0 && label === "JFIF" && end - i >= 18) {
+              const jfif = b.slice(i, i + 18);
+              jfif.set([0, 16], 2);
+              jfif.set([0, 0], 16);
+              out.push(jfif);
+            } else if (type === 0xee && label === "Adob" && end - i >= 16) {
+              const adobe = b.slice(i, i + 16);
+              adobe.set([0, 14], 2);
+              out.push(adobe);
+            } else if (type === 0xe2 && label === "ICC_") out.push(b.subarray(i, end));
+            else if (type !== 0xfe && (type < 0xe0 || type > 0xef)) out.push(b.subarray(i, end));
             i = end;
+            if (type !== 0xda) continue;
+
+            // the picture itself, up to the next marker. progressive ones have several of these
+            let stop = end;
+            for (;;) {
+              stop = b.indexOf(0xff, stop);
+              if (stop < 0 || stop + 1 >= b.length) stop = b.length;
+              else if (b[stop + 1] === 0 || (b[stop + 1] >= 0xd0 && b[stop + 1] <= 0xd7)) {
+                stop += 2;
+                continue;
+              }
+              break;
+            }
+            out.push(b.subarray(end, stop));
+            i = stop;
+            if (stop === b.length) break; // cut off, but still shows something
           }
-          if (b[i] !== 0xff) throw new Error("not a jpeg after all");
           // phones store the turn as metadata, without it the photo would lie on its side
           if (turn > 1) {
             const exif = [0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8];
             exif.push(0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0, 0, 0, 0, 0);
             out.splice(1, 0, new Uint8Array(exif));
           }
-          // some phones hide a second picture or a clip behind the end
-          let end = i + 2;
-          while (end < b.length && !(b[end] === 0xff && b[end + 1] === 0xd9)) end++;
-          out.push(b.subarray(i, end + 2));
           return out;
         }
 
@@ -1211,14 +1260,18 @@
           return 0;
         }
 
+        // the picture, its colors and its animation
+        const PNG_KEEP =
+          "IHDR PLTE IDAT IEND CgBI tRNS gAMA cHRM sRGB iCCP cICP mDCV cLLI sBIT bKGD pHYs acTL fcTL fdAT";
+        const WEBP_KEEP = ["VP8X", "VP8 ", "VP8L", "ALPH", "ICCP", "ANIM", "ANMF"];
+
         function cleanPng(b) {
           const view = viewOf(b);
           const out = [b.subarray(0, 8)];
           for (let i = 8; i + 12 <= b.length; ) {
             const type = tagAt(b, i + 4);
             const end = i + 12 + view.getUint32(i);
-            if (!["tEXt", "zTXt", "iTXt", "eXIf", "tIME"].includes(type))
-              out.push(b.subarray(i, end));
+            if (PNG_KEEP.split(" ").includes(type)) out.push(b.subarray(i, end));
             i = end;
             if (type === "IEND") break;
           }
@@ -1233,7 +1286,7 @@
             const len = view.getUint32(i + 4, true);
             const end = i + 8 + len + (len % 2);
             if (type === "VP8X") b[i + 8] &= ~12; // the flags for exif and xmp
-            if (type !== "EXIF" && type !== "XMP ") parts.push(b.subarray(i, end));
+            if (WEBP_KEEP.includes(type)) parts.push(b.subarray(i, end));
             i = end;
           }
           const head = b.slice(0, 12);
@@ -1438,6 +1491,7 @@
           let ending = null;
           let hashing = false;
           const aliases = new Map();
+          let rows = PAGE;
 
           $("send").hidden = false;
           isBusy = () => !!guest || [...peers.values()].some((p) => p.words);
@@ -1589,9 +1643,22 @@
             say("");
             if (!link) share();
             const { strip, rename } = prefs;
-            for (const from of fresh) {
-              const path = rename ? alias(from.path) : from.path;
-              files.set(randomId(), await prepare(from, path, strip));
+            for (let n = 0; n < fresh.length; ) {
+              // a few at a time, but not so many that big photos fill up the memory
+              const some = [];
+              let bytes = 0;
+              do {
+                const from = fresh[n++];
+                bytes += from.file.size;
+                some.push(prepare(from, rename ? alias(from.path) : from.path, strip));
+              } while (
+                n < fresh.length &&
+                some.length < 32 &&
+                bytes + fresh[n].file.size < 32 * BLOCK
+              );
+              for (const f of await Promise.all(some)) files.set(randomId(), f);
+              if (n >= 320)
+                say(n < fresh.length ? `Reading ${n} of ${fresh.length} files…` : "", "info");
             }
             changed();
           }
@@ -1646,7 +1713,7 @@
             const bytes = [...files.values()].reduce((n, f) => n + f.file.size, 0);
             $("total").textContent = `${count(files.size, "file")}, ${size(bytes)}`;
             $("list").replaceChildren(
-              ...[...files].map(
+              ...[...files].slice(0, rows).map(
                 ([id, f]) =>
                   (f.row = el(
                     "li",
@@ -1664,6 +1731,10 @@
                     }),
                   )),
               ),
+              ...moreRows(files.size - rows, () => {
+                rows += PAGE;
+                changed();
+              }),
             );
             if (guest?.peer) sendList(guest.peer);
             checkDone();
@@ -1679,7 +1750,8 @@
           async function hashAll() {
             if (hashing) return;
             hashing = true;
-            for (let f; (f = [...files.values()].find((x) => !x.hex && !x.broken)); ) {
+            for (const f of files.values()) {
+              if (f.hex || f.broken) continue;
               try {
                 await sumOf(f);
                 f.row?.children[1].after(hashTag(f.hex));
@@ -1724,7 +1796,9 @@
               }
               return;
             }
-            if (msg.t !== "hi" || typeof msg.from !== "string") return;
+            // the name ends up in a topic, so only what a receiver really makes up
+            if (msg.t !== "hi" || !/^[\w-]{11}$/.test(msg.from) || !Number.isSafeInteger(msg.n))
+              return;
             // the link is for one person, everyone else doesn't even get an answer to connect to
             if (guest && msg.from !== guest.id)
               return signal.send(msg.from, { t: "taken", n: msg.n });
@@ -2301,6 +2375,7 @@
           let linked = false; // connection is up
           let left = null; // tries, after a wrong code
           let stopped = false;
+          let rows = PAGE;
           let inbox = Promise.resolve();
 
           $("own").hidden = false;
@@ -2710,7 +2785,7 @@
 
           function enqueue(list, open) {
             for (const f of list) {
-              if (f === active || queue.includes(f)) continue;
+              if (f === active || f.state === "waiting") continue;
               f.open = () => open(f);
               f.state = "waiting";
               queue.push(f);
@@ -2787,11 +2862,22 @@
             const bytes = list.reduce((n, f) => n + f.size, 0);
             $("total").textContent = `${count(list.length, "file")}, ${size(bytes)}`;
             $("all").hidden = list.length < 2;
-            for (const f of list) if (!f.row) draw(f);
-            $("list").replaceChildren(...list.map((f) => f.row));
+            const shown = list.slice(0, rows);
+            for (const f of shown) {
+              f.shown = true;
+              if (!f.row) draw(f);
+            }
+            $("list").replaceChildren(
+              ...shown.map((f) => f.row),
+              ...moreRows(list.length - rows, () => {
+                rows += PAGE;
+                drawAll();
+              }),
+            );
           }
 
           function draw(f) {
+            if (!f.shown) return;
             if (!f.row) {
               const path = f.parts.join("/");
               const go = button("Save", () => {

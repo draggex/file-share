@@ -160,10 +160,10 @@ without that the browser refuses to run the page.
 - Reloading the receiving page counts as a new person, so it needs a new link.
 - Metadata in other types stays, like HEIC photos, PDFs and Office files. The file list says which
   files were cleaned. In videos only the picture and the sound stay. GPS tracks from drones and
-  action cams are blanked, and so are subtitles and chapters. Something written into the picture or
-  its data stream stays, and so do unusual extra blocks in PNG, WebP and JPEG, like content
-  credentials (C2PA) in a PNG. Photos lose extras like HDR layers and motion clips, the picture
-  itself isn't touched. With **Keep** all of that stays.
+  action cams are blanked, and so are subtitles and chapters. In photos only the blocks needed to
+  show them stay, so content credentials (C2PA) go as well. Something written into the picture or
+  its data stream stays. Photos lose extras like HDR layers and motion clips, the picture itself
+  isn't touched. With **Keep** all of that stays.
 - The page doesn't compress anything, but an iPhone does it before the page gets the file: videos
   picked from the photo library are compressed, and photos may be converted. For the original, save
   it to the Files app and pick it from there. For photos, setting the format to **Current** under
@@ -171,8 +171,7 @@ without that the browser refuses to run the page.
 - Both devices have to be on the same network. Guest wifi and access points with client isolation
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
-- Up to 10,000 files at once. Thousands of files can freeze a slow phone for some seconds, a zip is
-  quicker.
+- Up to 10,000 files at once. The list shows 500 and has a button for more.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17, or newer.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first and take up space twice until the page is opened again a day or more later. Safari before 26
