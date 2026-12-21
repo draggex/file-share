@@ -17,11 +17,13 @@ export function seal(html) {
     return `'sha256-${sha256(parts[1], "base64")}'`;
   };
   const list = html.match(/const BROKERS = \[([^\]]*)\]/)[1];
-  const brokers = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const hosts = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const relay = html.match(/const RELAY = "([^"]*)"/)[1];
+  if (relay) hosts.push(new URL(relay).origin);
   return html
     .replace(/script-src [^;]*;/, `script-src ${inside("script")};`)
     .replace(/style-src [^;]*;/, `style-src ${inside("style")};`)
-    .replace(/connect-src [^;]*;/, `connect-src ${brokers.join(" ")};`);
+    .replace(/connect-src [^;]*;/, `connect-src ${hosts.join(" ")};`);
 }
 
 if (process.argv[1] === import.meta.filename) {

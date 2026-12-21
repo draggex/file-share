@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-oKRKN2yUulOaGZLJvQCntUfyqL0QKg6KuioL8GLl01I='; style-src 'sha256-IOQ+Vl5+Pkkjo4tR3wn+Kf1ZS3Wfeb8OtKoKImWsDDA='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-7tQoy/THI6fO435dd8XiSQFGSskxhpw8RVZUsHtbGr0='; style-src 'sha256-IOQ+Vl5+Pkkjo4tR3wn+Kf1ZS3Wfeb8OtKoKImWsDDA='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -454,10 +454,9 @@
       <details>
         <summary>Network</summary>
         <p>
-          Files go straight from one browser to the other, so the two sides see each other's IP. A
-          TURN server in between hides that and also helps when two networks refuse to talk
-          directly. It only gets sealed data, but it does see both IPs, like the signaling servers
-          do. Saved in this browser only.
+          Files go straight from one browser to the other, so the two sides see each other's IP. If
+          their networks refuse to talk directly, a relay passes the sealed data on without being
+          able to read it. You can use your own TURN server for that. Saved in this browser only.
         </p>
         <form class="tools" id="turn" autocomplete="off">
           <input
@@ -471,8 +470,8 @@
           <input id="turnPass" type="password" placeholder="Password" aria-label="TURN password" />
           <button class="btn" type="submit">Save</button>
           <label class="hide"
-            ><input id="hide" type="checkbox" />Hide my IP from the other side, only connect through
-            the TURN server</label
+            ><input id="hide" type="checkbox" />Hide my IP from the other side, always go through
+            the relay</label
           >
         </form>
       </details>
@@ -495,6 +494,10 @@
           "wss://test.mosquitto.org:8081/mqtt",
         ];
         const STUN = "stun:stun.cloudflare.com:3478";
+        // answers with a list of turn servers, for networks that refuse to talk directly. metered
+        // works as is: https://<name>.metered.live/api/v1/turn/credentials?apiKey=<key>
+        // everyone can see that key, it's made for that
+        const RELAY = "";
 
         const CHUNK = 60 * 1024; // with the seal around it this stays under 64 KB, fine everywhere
         const BLOCK = 1024 * 1024; // read from and written to disk in these
@@ -1118,17 +1121,36 @@
           );
         }
 
-        function newConnection() {
-          // relay only means no stun and no address of ours in the handshake
-          if (prefs.hide) {
-            return new RTCPeerConnection({
-              iceServers: [turn(prefs)],
-              iceTransportPolicy: "relay",
-            });
+        // your own server if there is one, otherwise whatever RELAY hands out
+        let relays = null;
+        async function relayServers() {
+          if (prefs.url) return [turn(prefs)];
+          if (!RELAY) return [];
+          if (relays && Date.now() - relays.at < 3600000) return relays.list;
+          try {
+            const res = await fetch(RELAY, { signal: AbortSignal.timeout(5000) });
+            const data = await res.json();
+            const list = [];
+            for (const s of [].concat(data.iceServers || data)) {
+              const urls = [].concat(s.urls || []).filter((u) => /^turns?:/.test(u));
+              if (urls.length) list.push({ urls, username: s.username, credential: s.credential });
+            }
+            if (list.length) relays = { at: Date.now(), list };
+            return list;
+          } catch {
+            return []; // direct still works for most people
           }
-          return new RTCPeerConnection({
-            iceServers: [{ urls: STUN }, ...(prefs.url ? [turn(prefs)] : [])],
-          });
+        }
+
+        async function newConnection() {
+          const list = await relayServers();
+          if (!prefs.hide) return new RTCPeerConnection({ iceServers: [{ urls: STUN }, ...list] });
+          // relay only means no stun and no address of ours in the handshake. never falls back
+          if (!list.length) {
+            say("Your IP should stay hidden, but there is no relay to connect through right now.");
+            throw new Error("no relay");
+          }
+          return new RTCPeerConnection({ iceServers: list, iceTransportPolicy: "relay" });
         }
 
         function turn({ url, user, pass }) {
@@ -1142,7 +1164,13 @@
             pc.addEventListener("icegatheringstatechange", () => {
               if (pc.iceGatheringState === "complete") done();
             });
-            setTimeout(done, 3000);
+            // the relay answers last and is the one that saves the day, so wait for it if there is
+            // one, but not for every address it has
+            const relayed = pc.getConfiguration().iceServers.some((s) => /turn/.test(s.urls));
+            pc.addEventListener("icecandidate", (e) => {
+              if (e.candidate?.type === "relay") setTimeout(done, 500);
+            });
+            setTimeout(done, relayed ? 8000 : 3000);
           });
         }
 
@@ -1160,7 +1188,7 @@
             const kinds = [pair.localCandidateId, pair.remoteCandidateId].map(
               (id) => stats.get(id)?.candidateType,
             );
-            if (kinds.includes("relay")) return "through a TURN server";
+            if (kinds.includes("relay")) return "through a relay";
             return kinds.every((k) => k === "host") ? "direct, same network" : "direct";
           } catch {
             return "direct";
@@ -1378,6 +1406,7 @@
             }
             const setup = await derive(secret);
             mine.room = setup.room;
+            relayServers(); // has them ready when someone comes
             if (link !== mine) return;
             mine.signal = openSignal(setup, "host", onSignal, (up) => {
               mine.up = up;
@@ -1621,7 +1650,14 @@
           }
 
           async function connect(id, n) {
-            const pc = newConnection();
+            const mine = link;
+            let pc;
+            try {
+              pc = await newConnection();
+            } catch {
+              return;
+            }
+            if (link !== mine || peers.get(id)?.n >= n) return pc.close();
             const dc = pc.createDataChannel("files");
             const p = { id, n, pc, dc, open: false, gone: false, job: null, wake: () => {} };
             peers.set(id, p);
@@ -2193,7 +2229,10 @@
             if (msg.t === "taken") return stop(USED);
             if (msg.t === "full") return say("Too many people are trying this link, waiting…");
             if (msg.t !== "offer") return;
-            const mine = (pc = newConnection());
+            const made = await newConnection().catch(() => null);
+            if (!made) return;
+            if (stopped || msg.n !== attempt || pc) return made.close();
+            const mine = (pc = made);
             mine.ondatachannel = (e) => {
               dc = e.channel;
               dc.binaryType = "arraybuffer";
@@ -2210,7 +2249,7 @@
                 later(() => mine === pc && mine.connectionState === "disconnected" && lost(), 6000);
               }
             };
-            later(() => mine === pc && dc?.readyState !== "open" && lost(), 25000);
+            later(() => mine === pc && dc?.readyState !== "open" && lost(), 30000);
             try {
               await mine.setRemoteDescription({ type: "offer", sdp: msg.sdp });
               await mine.setLocalDescription(await mine.createAnswer());
@@ -2869,7 +2908,7 @@
             return toast("That should start with turn: or turns:");
           const next = { url, user: $("turnUser").value.trim(), pass: $("turnPass").value };
           next.hide = $("hide").checked;
-          if (next.hide && !url) return toast("Hiding your IP needs a TURN server");
+          if (next.hide && !url && !RELAY) return toast("Hiding your IP needs a TURN server");
           try {
             if (url) new RTCPeerConnection({ iceServers: [turn(next)] }).close();
           } catch {
@@ -2877,7 +2916,7 @@
           }
           Object.assign(prefs, next);
           savePrefs();
-          toast(url ? "Saved, used from the next connection on" : "Cleared");
+          toast(url || prefs.hide ? "Saved, used from the next connection on" : "Cleared");
         });
 
         console.debug("v" + DGX_VERSION + "+" + BUILD);
