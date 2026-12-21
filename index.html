@@ -1,0 +1,1788 @@
+<!doctype html>
+<!--
+  file share - drop files, send the link, they stream straight to the other browser
+  files only ever go peer to peer, mqtt brokers just carry the (encrypted) webrtc handshake
+  (c) 2026 draggex. MIT license, see LICENSE.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="author" content="draggex" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src wss:; base-uri 'none'; form-action 'none'"
+    />
+    <title>File share</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#fff, #111);
+        --ink: light-dark(#111, #eee);
+        --mute: light-dark(#646778, #9a9a9a);
+        --line: light-dark(#e3e3e3, #2c2c2c);
+        --soft: light-dark(#f5f5f5, #1b1b1b);
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        margin: 0;
+      }
+      body {
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.5 system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          Helvetica,
+          Arial,
+          sans-serif;
+        overflow-x: clip;
+      }
+      main {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 32px max(16px, 4vw) 64px;
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 600;
+        margin: 0 0 20px;
+      }
+      a {
+        color: inherit;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      ::selection {
+        background: #646778;
+        color: #fff;
+      }
+      :focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 2px;
+      }
+      .tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .tools input {
+        flex: 1 1 260px;
+        min-height: 40px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0 12px;
+        background: var(--bg);
+        font-size: 14px;
+      }
+      .btn {
+        min-height: 40px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0 12px;
+        background: var(--bg);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        border-color: var(--ink);
+      }
+      .btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+        border-color: var(--line);
+      }
+      .btn.main {
+        background: var(--ink);
+        color: var(--bg);
+        border-color: var(--ink);
+      }
+      .drop {
+        border: 1px dashed var(--line);
+        border-radius: 10px;
+        padding: 28px 18px;
+        text-align: center;
+        color: var(--mute);
+      }
+      .drop.over {
+        border-color: var(--ink);
+        color: var(--ink);
+      }
+      .drop b {
+        display: block;
+        font-weight: 500;
+        color: var(--ink);
+        margin-bottom: 12px;
+      }
+      .drop .tools {
+        justify-content: center;
+      }
+      .drop .btn:not(.main) {
+        color: var(--ink);
+      }
+      #msg {
+        display: grid;
+        gap: 6px;
+        margin-top: 12px;
+      }
+      #msg div {
+        border-left: 3px solid var(--ink);
+        background: var(--soft);
+        padding: 8px 12px;
+        font-size: 14px;
+      }
+      #msg .info {
+        border-color: var(--line);
+      }
+      .link {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-top: 24px;
+      }
+      .link > div {
+        flex: 1;
+      }
+      #url {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      #qr {
+        width: 132px;
+        height: 132px;
+        flex: none;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fff;
+      }
+      .sum {
+        font-size: 13px;
+        color: var(--mute);
+        margin: 8px 0 0;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 40px;
+        margin-top: 28px;
+      }
+      .head h2 {
+        font-size: 17px;
+        font-weight: 600;
+        margin: 0;
+      }
+      .head span {
+        flex: 1;
+        font-size: 13px;
+        color: var(--mute);
+      }
+      .list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        border-top: 1px solid var(--line);
+      }
+      .list li {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid var(--line);
+        min-height: 48px;
+      }
+      .list li > span {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .list small {
+        color: var(--mute);
+        font-size: 13px;
+        white-space: nowrap;
+        padding-right: 4px;
+        font-variant-numeric: tabular-nums;
+      }
+      .list .btn {
+        min-height: 32px;
+        font-size: 13px;
+      }
+      .list i {
+        position: absolute;
+        left: 0;
+        bottom: -1px;
+        height: 2px;
+        width: 0;
+        background: var(--ink);
+      }
+      details {
+        margin-top: 28px;
+        font-size: 14px;
+        color: var(--mute);
+      }
+      summary {
+        cursor: pointer;
+      }
+      details p {
+        margin: 8px 0;
+      }
+      details .tools input {
+        flex-basis: 160px;
+        color: var(--ink);
+      }
+      details .btn {
+        color: var(--ink);
+      }
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 20px;
+        transform: translateX(-50%);
+        background: var(--ink);
+        color: var(--bg);
+        padding: 9px 14px;
+        border-radius: 8px;
+        font-size: 14px;
+        display: none;
+        max-width: calc(100% - 32px);
+        z-index: 9;
+      }
+      #toast.on {
+        display: flex;
+      }
+      @media (max-width: 560px) {
+        .link {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        #qr {
+          align-self: center;
+          width: 180px;
+          height: 180px;
+        }
+        .list li.busy {
+          flex-wrap: wrap;
+          padding: 8px 0;
+          row-gap: 0;
+        }
+        .list li.busy > span {
+          flex-basis: 100%;
+        }
+        .list li.busy small {
+          flex: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>File share</h1>
+
+      <section id="send" hidden>
+        <div class="drop" id="drop">
+          <b>Drop files or folders</b>
+          <div class="tools">
+            <button class="btn main" id="pick" type="button">Choose files</button>
+            <button class="btn" id="pickDir" type="button">Choose folder</button>
+          </div>
+          <input id="files" type="file" multiple hidden />
+          <input id="dir" type="file" webkitdirectory hidden />
+        </div>
+      </section>
+
+      <div id="msg" aria-live="polite"></div>
+
+      <section id="share" hidden>
+        <div class="link">
+          <div>
+            <div class="tools">
+              <input id="url" type="text" readonly aria-label="Link" />
+              <button class="btn main" id="copy" type="button">Copy link</button>
+              <button class="btn" id="native" type="button" hidden>Share</button>
+            </div>
+            <p class="sum" id="state" role="status"></p>
+          </div>
+          <svg id="qr" role="img" aria-label="QR code of the link"></svg>
+        </div>
+        <div id="people" hidden>
+          <div class="head"><h2>Receivers</h2></div>
+          <ul class="list" id="peers"></ul>
+        </div>
+      </section>
+
+      <section id="box" hidden>
+        <div class="head">
+          <h2>Files</h2>
+          <span id="total"></span>
+          <button class="btn main" id="all" type="button" hidden>Save all</button>
+        </div>
+        <ul class="list" id="list"></ul>
+      </section>
+
+      <details>
+        <summary>Network</summary>
+        <p>
+          Files go straight from one browser to the other. If two networks refuse to talk directly,
+          a TURN server can pass the encrypted data along. One side having it is enough. Saved in
+          this browser only.
+        </p>
+        <form class="tools" id="turn" autocomplete="off">
+          <input
+            id="turnUrl"
+            type="text"
+            placeholder="turn:turn.example.com:3478"
+            spellcheck="false"
+            aria-label="TURN server"
+          />
+          <input id="turnUser" type="text" placeholder="Username" aria-label="TURN username" />
+          <input id="turnPass" type="password" placeholder="Password" aria-label="TURN password" />
+          <button class="btn" type="submit">Save</button>
+        </form>
+      </details>
+      <p class="sum" id="own" hidden><a href="./">Send your own files</a></p>
+    </main>
+    <div id="toast" role="status"></div>
+
+    <script>
+      (() => {
+        "use strict";
+
+        const DGX_VERSION = "1.0.0";
+        const BUILD = 418177524;
+        const PREFS_KEY = "dgx:share:v1";
+
+        // public brokers, any one of them is enough. swap in your own if you host this yourself
+        const BROKERS = [
+          "wss://broker.emqx.io:8084/mqtt",
+          "wss://broker.hivemq.com:8884/mqtt",
+          "wss://test.mosquitto.org:8081/mqtt",
+        ];
+        const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
+
+        const CHUNK = 64 * 1024; // biggest message every browser is fine with
+        const BLOCK = 1024 * 1024; // read from and written to disk in these
+        const BUFFER = 4 * BLOCK; // how much may sit in the data channel
+        const WINDOW = 16 * BLOCK; // how far the sender may run ahead of the other side's disk
+        const SMALL = 64 * BLOCK; // below this a file is just kept in memory until it's done
+        const MAX_PEERS = 20;
+
+        const $ = (id) => document.getElementById(id);
+        const text = new TextEncoder();
+        const prefs = loadPrefs();
+
+        function loadPrefs() {
+          const base = { url: "", user: "", pass: "" };
+          try {
+            return { ...base, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+          } catch {
+            return base;
+          }
+        }
+
+        function savePrefs() {
+          try {
+            localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+          } catch {
+            // private mode etc, fine, it just won't stick
+          }
+        }
+
+        // file names come from the other side, so nothing goes through innerHTML
+        function el(tag, props, ...kids) {
+          const node = document.createElement(tag);
+          if (props) {
+            for (const [k, v] of Object.entries(props)) {
+              if (k === "class") node.className = v;
+              else if (k === "text") node.textContent = v;
+              else node.setAttribute(k, v);
+            }
+          }
+          for (const kid of kids) if (kid != null) node.append(kid);
+          return node;
+        }
+
+        function button(label, onClick) {
+          const b = el("button", { class: "btn", type: "button", text: label });
+          b.addEventListener("click", onClick);
+          return b;
+        }
+
+        function say(message, cls = "") {
+          $("msg").replaceChildren(...(message ? [el("div", { class: cls, text: message })] : []));
+        }
+
+        let toastTimer;
+        function toast(message) {
+          $("toast").textContent = message;
+          $("toast").classList.add("on");
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => $("toast").classList.remove("on"), 3000);
+        }
+
+        function size(n) {
+          const units = ["B", "KB", "MB", "GB", "TB"];
+          let i = 0;
+          while (n >= 1000 && i < units.length - 1) {
+            n /= 1000;
+            i++;
+          }
+          return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+        }
+
+        function left(sec) {
+          if (sec < 60) return Math.ceil(sec) + " s left";
+          if (sec < 3600) return Math.ceil(sec / 60) + " min left";
+          return (sec / 3600).toFixed(1) + " h left";
+        }
+
+        function count(n, word) {
+          return n + " " + word + (n === 1 ? "" : "s");
+        }
+
+        function percent(done, total) {
+          return total ? Math.floor((done / total) * 100) : 100;
+        }
+
+        // speed over the last few seconds, a plain average reacts way too slow
+        function meter() {
+          const points = [];
+          return (total) => {
+            const now = performance.now();
+            points.push([now, total]);
+            while (points.length > 2 && now - points[0][0] > 4000) points.shift();
+            const [t, n] = points[0];
+            return now - t > 400 ? ((total - n) / (now - t)) * 1000 : 0;
+          };
+        }
+
+        function progress(done, total, rate) {
+          const bits = [percent(done, total) + "%"];
+          if (rate > 0) bits.push(size(rate) + "/s", left((total - done) / rate));
+          return bits.join(" · ");
+        }
+
+        function b64(bytes) {
+          return btoa(String.fromCharCode(...bytes))
+            .replace(/\+/g, "-")
+            .replace(/\//g, "_")
+            .replace(/=+$/, "");
+        }
+
+        function unb64(s) {
+          return Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
+            c.charCodeAt(0),
+          );
+        }
+
+        function randomId(bytes = 8) {
+          return b64(crypto.getRandomValues(new Uint8Array(bytes)));
+        }
+
+        // the link only holds one secret. the room name and the key both come from it, so a broker
+        // sees the room but can't work back to the key
+        async function derive(secret) {
+          const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, [
+            "deriveBits",
+            "deriveKey",
+          ]);
+          const how = (info) => ({
+            name: "HKDF",
+            hash: "SHA-256",
+            salt: new Uint8Array(32),
+            info: text.encode("dgx-share " + info),
+          });
+          const room = await crypto.subtle.deriveBits(how("room"), base, 128);
+          const key = await crypto.subtle.deriveKey(
+            how("signal"),
+            base,
+            { name: "AES-GCM", length: 256 },
+            false,
+            ["encrypt", "decrypt"],
+          );
+          return { room: b64(new Uint8Array(room)), key };
+        }
+
+        function join(...parts) {
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let at = 0;
+          for (const p of parts) {
+            out.set(p, at);
+            at += p.length;
+          }
+          return out;
+        }
+
+        function mqttString(s) {
+          const bytes = text.encode(s);
+          return join([bytes.length >> 8, bytes.length & 255], bytes);
+        }
+
+        function mqttPacket(type, ...parts) {
+          const body = join(...parts);
+          const head = [type];
+          let n = body.length;
+          do {
+            head.push((n & 127) | (n > 127 ? 128 : 0));
+            n >>= 7;
+          } while (n);
+          return join(head, body);
+        }
+
+        // just enough mqtt 3.1.1 to listen on one topic and publish small messages.
+        // reconnects on its own until the tab closes
+        function mqtt(url, topic, onMessage, onState) {
+          let ws;
+          let ready = false;
+          let tries = 0;
+
+          function open() {
+            let buf = new Uint8Array(0);
+            let heard = Date.now();
+            let ping;
+            try {
+              ws = new WebSocket(url, "mqtt");
+            } catch {
+              return;
+            }
+            const sock = ws;
+            sock.binaryType = "arraybuffer";
+            const giveUp = setTimeout(() => sock.close(), 15000);
+
+            sock.onopen = () => {
+              const id = mqttString("dgx" + randomId(12).replace(/[-_]/g, "x"));
+              sock.send(mqttPacket(0x10, mqttString("MQTT"), [4, 2, 0, 180], id));
+              ping = setInterval(() => {
+                if (Date.now() - heard > 170000) sock.close();
+                else if (sock.readyState === 1) sock.send(mqttPacket(0xc0));
+              }, 45000);
+            };
+
+            sock.onmessage = (e) => {
+              heard = Date.now();
+              buf = join(buf, new Uint8Array(e.data));
+              // packets don't have to line up with websocket messages
+              for (;;) {
+                let len = 0;
+                let at = 1;
+                let byte;
+                do {
+                  if (at >= buf.length) return;
+                  byte = buf[at];
+                  len += (byte & 127) * 128 ** (at - 1);
+                  at++;
+                } while (byte & 128 && at < 5);
+                if (len > 256 * 1024) return sock.close();
+                if (buf.length < at + len) return;
+                const type = buf[0];
+                const body = buf.slice(at, at + len);
+                buf = buf.slice(at + len);
+
+                if (type >> 4 === 2) {
+                  if (body[1] !== 0) return sock.close();
+                  sock.send(mqttPacket(0x82, [0, 1], mqttString(topic), [0]));
+                } else if (type >> 4 === 9) {
+                  clearTimeout(giveUp);
+                  ready = true;
+                  tries = 0;
+                  onState();
+                } else if (type >> 4 === 3) {
+                  const skip = 2 + ((body[0] << 8) | body[1]) + (type & 6 ? 2 : 0);
+                  onMessage(body.slice(skip));
+                }
+              }
+            };
+
+            sock.onclose = () => {
+              clearTimeout(giveUp);
+              clearInterval(ping);
+              ready = false;
+              onState();
+              setTimeout(open, Math.min(30000, 1000 * 2 ** tries++));
+            };
+          }
+
+          open();
+          return {
+            ready: () => ready,
+            publish(to, payload) {
+              if (ready && ws.readyState === 1) ws.send(mqttPacket(0x30, mqttString(to), payload));
+            },
+          };
+        }
+
+        // same message goes out on every broker, whoever is first wins
+        function openSignal({ room, key }, me, onMessage, onState) {
+          const topic = (who) => `dgx-share/${room}/${who}`;
+          const mine = topic(me);
+          const seen = new Set();
+
+          async function receive(raw) {
+            let msg;
+            const iv = raw.slice(0, 12);
+            try {
+              // the topic is part of the seal, so a message can't be bounced to someone else
+              const how = { name: "AES-GCM", iv, additionalData: text.encode(mine) };
+              const plain = await crypto.subtle.decrypt(how, key, raw.slice(12));
+              msg = JSON.parse(new TextDecoder().decode(plain));
+            } catch {
+              return; // someone else's noise
+            }
+            const id = b64(iv);
+            if (seen.has(id)) return;
+            seen.add(id);
+            onMessage(msg);
+          }
+
+          const links = BROKERS.map((url) =>
+            mqtt(url, mine, receive, () => onState(links.filter((l) => l.ready()).length)),
+          );
+
+          return async (who, msg) => {
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const how = { name: "AES-GCM", iv, additionalData: text.encode(topic(who)) };
+            const sealed = await crypto.subtle.encrypt(how, key, text.encode(JSON.stringify(msg)));
+            const payload = join(iv, new Uint8Array(sealed));
+            for (const l of links) l.publish(topic(who), payload);
+          };
+        }
+
+        function newConnection() {
+          const iceServers = [{ urls: STUN }];
+          if (prefs.url) {
+            iceServers.push({ urls: prefs.url, username: prefs.user, credential: prefs.pass });
+          }
+          try {
+            return new RTCPeerConnection({ iceServers });
+          } catch {
+            say("That TURN server address doesn't work, going without it.");
+            return new RTCPeerConnection({ iceServers: iceServers.slice(0, 1) });
+          }
+        }
+
+        // one message with all candidates in it instead of a trickle, brokers like that better
+        function gathered(pc) {
+          return new Promise((done) => {
+            if (pc.iceGatheringState === "complete") return done();
+            pc.addEventListener("icegatheringstatechange", () => {
+              if (pc.iceGatheringState === "complete") done();
+            });
+            setTimeout(done, 3000);
+          });
+        }
+
+        async function routeOf(pc) {
+          try {
+            const stats = await pc.getStats();
+            let pair;
+            for (const s of stats.values()) {
+              if (s.type === "transport" && s.selectedCandidatePairId) {
+                pair = stats.get(s.selectedCandidatePairId);
+              }
+              // firefox has no transport stat
+              if (!pair && s.type === "candidate-pair" && s.selected) pair = s;
+            }
+            const kinds = [pair.localCandidateId, pair.remoteCandidateId].map(
+              (id) => stats.get(id)?.candidateType,
+            );
+            if (kinds.includes("relay")) return "through a TURN server";
+            return kinds.every((k) => k === "host") ? "direct, same network" : "direct";
+          } catch {
+            return "direct";
+          }
+        }
+
+        // keeps phones from dozing off halfway
+        let lock = null;
+        let locking = false;
+        async function stayAwake(on) {
+          if (!on) {
+            lock?.release().catch(() => {});
+            lock = null;
+            return;
+          }
+          if (lock || locking || document.hidden || !navigator.wakeLock) return;
+          locking = true;
+          try {
+            lock = await navigator.wakeLock.request("screen");
+            lock.addEventListener("release", () => (lock = null));
+          } catch {
+            // low battery or not allowed
+          }
+          locking = false;
+        }
+
+        let isBusy = () => false;
+        addEventListener("beforeunload", (e) => {
+          if (isBusy()) e.preventDefault();
+        });
+
+        function setTitle(pct) {
+          document.title = (pct == null ? "" : pct + "% · ") + "File share";
+        }
+
+        function startSending() {
+          const files = new Map();
+          const peers = new Map();
+          let signal = null;
+          let named = 0;
+
+          $("send").hidden = false;
+          isBusy = () => [...peers.values()].some((p) => p.open);
+
+          async function share() {
+            const secret = crypto.getRandomValues(new Uint8Array(16));
+            const url = location.href.split("#")[0] + "#" + b64(secret);
+            $("url").value = url;
+            $("native").hidden = !navigator.share;
+            $("share").hidden = false;
+            drawQr($("qr"), url);
+            $("state").textContent = "Connecting…";
+            if (location.protocol === "file:") {
+              say("This page was opened from your disk, so the link only works on this computer.");
+            }
+            const setup = await derive(secret);
+            signal = openSignal(setup, "host", onSignal, (up) => {
+              $("state").textContent = up
+                ? "Ready. Keep this tab open until everyone has their files."
+                : "Can't reach the signaling servers, trying again…";
+            });
+          }
+
+          function add(list) {
+            const fresh = list.filter(
+              ({ file, path }) =>
+                ![...files.values()].some(
+                  (f) =>
+                    f.path === path &&
+                    f.file.size === file.size &&
+                    f.file.lastModified === file.lastModified,
+                ),
+            );
+            if (!fresh.length) return;
+            for (const { file, path } of fresh) files.set(randomId(), { file, path });
+            say("");
+            if (!$("url").value) share();
+            changed();
+          }
+
+          function changed() {
+            $("box").hidden = !files.size;
+            const bytes = [...files.values()].reduce((n, f) => n + f.file.size, 0);
+            $("total").textContent = `${count(files.size, "file")}, ${size(bytes)}`;
+            $("list").replaceChildren(
+              ...[...files].map(([id, f]) =>
+                el(
+                  "li",
+                  null,
+                  el("span", { text: f.path, title: f.path }),
+                  el("small", { text: size(f.file.size) }),
+                  button("Remove", () => {
+                    files.delete(id);
+                    changed();
+                  }),
+                ),
+              ),
+            );
+            for (const p of peers.values()) if (p.open) sendList(p);
+          }
+
+          function sendList(p) {
+            const all = [...files].map(([id, f]) => ({ id, path: f.path, size: f.file.size }));
+            // a big folder doesn't fit in one message
+            for (let i = 0; i === 0 || i < all.length; i += 50) {
+              const part = all.slice(i, i + 50);
+              tell(p, { t: "list", first: i === 0, last: i + 50 >= all.length, files: part });
+            }
+          }
+
+          function tell(p, msg) {
+            if (p.dc.readyState === "open") p.dc.send(JSON.stringify(msg));
+          }
+
+          async function onSignal(msg) {
+            const p = peers.get(msg.from);
+            if (msg.t === "answer") {
+              if (!p || p.n !== msg.n || p.pc.signalingState !== "have-local-offer") return;
+              try {
+                await p.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+              } catch {
+                drop(p);
+              }
+              return;
+            }
+            if (msg.t !== "hi" || typeof msg.from !== "string") return;
+            if (p && msg.n <= p.n) {
+              // they're still asking, so the offer got lost somewhere
+              if (msg.n === p.n && p.offer && !p.open) signal(msg.from, p.offer);
+              return;
+            }
+            if (p) drop(p);
+            const live = [...peers.values()].filter((q) => !q.gone).length;
+            if (live >= MAX_PEERS) return signal(msg.from, { t: "full", n: msg.n });
+            connect(msg.from, msg.n, p);
+          }
+
+          async function connect(id, n, before) {
+            const pc = newConnection();
+            const dc = pc.createDataChannel("files");
+            const p = { id, n, pc, dc, open: false, gone: false, job: null, wake: () => {} };
+            // same person coming back keeps their row
+            p.label = before?.label || "";
+            p.done = before?.done || new Set();
+            p.row = before?.row || null;
+            peers.set(id, p);
+
+            dc.binaryType = "arraybuffer";
+            dc.bufferedAmountLowThreshold = BUFFER / 2;
+            dc.onbufferedamountlow = () => p.wake();
+            dc.onclose = () => drop(p);
+            dc.onmessage = (e) => onRequest(p, e.data);
+            dc.onopen = async () => {
+              p.open = true;
+              p.label ||= "Receiver " + ++named;
+              sendList(p);
+              draw(p);
+              p.route = await routeOf(pc);
+              draw(p);
+            };
+            pc.onconnectionstatechange = () => pc.connectionState === "failed" && drop(p);
+            setTimeout(() => p.open || drop(p), 40000);
+
+            try {
+              await pc.setLocalDescription(await pc.createOffer());
+              await gathered(pc);
+              if (p.gone) return;
+              p.offer = { t: "offer", n, sdp: pc.localDescription.sdp };
+              signal(id, p.offer);
+            } catch {
+              drop(p);
+            }
+          }
+
+          function drop(p) {
+            if (p.gone) return;
+            p.gone = true;
+            p.open = false;
+            p.job = null;
+            p.wake();
+            p.pc.close();
+            draw(p);
+          }
+
+          function onRequest(p, data) {
+            let msg;
+            try {
+              msg = JSON.parse(data);
+            } catch {
+              return;
+            }
+            if (msg.t === "get") {
+              stream(p, msg);
+            } else if (p.job && msg.req === p.job.req) {
+              if (msg.t === "stop") {
+                p.job = null;
+              } else if (msg.t === "ack") {
+                p.job.acked = Math.max(p.job.acked, Number(msg.got) || 0);
+                if (msg.done) {
+                  p.done.add(p.job.id);
+                  p.job = null;
+                }
+              }
+              p.wake();
+            }
+            draw(p);
+          }
+
+          async function stream(p, { req, id, from }) {
+            const file = files.get(id)?.file;
+            if (!file || !Number.isSafeInteger(from) || from < 0 || from > file.size) {
+              return tell(p, { t: "fail", req, why: "The sender removed this file." });
+            }
+            const job = { req, id, file, sent: from, acked: from, rate: meter() };
+            const alive = () => p.job === job && p.dc.readyState === "open";
+            p.job = job;
+            p.wake();
+            tell(p, { t: "start", req });
+            try {
+              while (job.sent < file.size) {
+                const block = await file.slice(job.sent, job.sent + BLOCK).arrayBuffer();
+                if (!block.byteLength) throw new Error("file got shorter");
+                for (let i = 0; i < block.byteLength; i += CHUNK) {
+                  while (
+                    alive() &&
+                    (p.dc.bufferedAmount > BUFFER || job.sent - job.acked > WINDOW)
+                  ) {
+                    await new Promise((go) => (p.wake = go));
+                  }
+                  if (!alive()) return;
+                  if (!files.has(id)) {
+                    p.job = null;
+                    return tell(p, { t: "fail", req, why: "The sender removed this file." });
+                  }
+                  const chunk = new Uint8Array(block, i, Math.min(CHUNK, block.byteLength - i));
+                  p.dc.send(chunk);
+                  job.sent += chunk.length;
+                }
+              }
+              if (alive()) tell(p, { t: "end", req });
+            } catch {
+              // reading fails when the file was changed, moved or deleted after it was picked
+              if (!alive()) return;
+              p.job = null;
+              tell(p, {
+                t: "fail",
+                req,
+                why: "The sender's browser can't read this file anymore.",
+              });
+              say(`Can't read ${file.name} anymore. Remove it and add it again.`);
+            }
+          }
+
+          function draw(p) {
+            if (!p.label) return;
+            if (!p.row) {
+              p.row = el("li", null, el("span"), el("small"), el("i"));
+              $("peers").append(p.row);
+              $("people").hidden = false;
+            }
+            const [name, note, bar] = p.row.children;
+            const job = p.job;
+            name.textContent = p.label + (job ? " · " + job.file.name : "");
+            p.row.className = job ? "busy" : "";
+            bar.style.width = job ? percent(job.acked, job.file.size) + "%" : "0";
+            if (job) {
+              note.textContent = progress(job.acked, job.file.size, job.rate(job.acked));
+            } else {
+              const bits = [p.open ? "connected" : "left"];
+              if (p.open && p.route) bits[0] += ", " + p.route;
+              if (p.done.size) bits.unshift(count(p.done.size, "file") + " sent");
+              note.textContent = bits.join(" · ");
+            }
+          }
+
+          setInterval(() => {
+            const busy = [...peers.values()].filter((p) => p.job);
+            busy.forEach(draw);
+            stayAwake(busy.length > 0);
+            const [p] = busy;
+            setTitle(p && percent(p.job.acked, p.job.file.size));
+          }, 500);
+
+          function fromInput(input) {
+            add(
+              [...input.files].map((file) => ({
+                file,
+                path: file.webkitRelativePath || file.name,
+              })),
+            );
+            input.value = ""; // so picking the same file again still fires
+          }
+
+          // walks dropped folders, readEntries only gives 100 at a time
+          async function walk(entry, out) {
+            if (entry.isFile) {
+              const file = await new Promise((ok, no) => entry.file(ok, no));
+              out.push({ file, path: entry.fullPath.replace(/^\//, "") });
+              return;
+            }
+            const reader = entry.createReader();
+            for (;;) {
+              const some = await new Promise((ok, no) => reader.readEntries(ok, no));
+              if (!some.length) return;
+              for (const kid of some) await walk(kid, out);
+            }
+          }
+
+          async function onDrop(e) {
+            e.preventDefault();
+            $("drop").classList.remove("over");
+            // the list is empty after the first await, so take everything now
+            const items = [...e.dataTransfer.items].filter((i) => i.kind === "file");
+            const entries = items.map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+            const plain = [...e.dataTransfer.files];
+            if (!entries.some((x) => x.isDirectory)) {
+              return add(plain.map((file) => ({ file, path: file.name })));
+            }
+            const out = [];
+            try {
+              for (const entry of entries) await walk(entry, out);
+            } catch {
+              say("Some of that folder couldn't be read.");
+            }
+            add(out);
+          }
+
+          $("pick").addEventListener("click", () => $("files").click());
+          $("pickDir").addEventListener("click", () => $("dir").click());
+          $("files").addEventListener("change", () => fromInput($("files")));
+          $("dir").addEventListener("change", () => fromInput($("dir")));
+          addEventListener("dragover", (e) => {
+            e.preventDefault();
+            $("drop").classList.add("over");
+          });
+          addEventListener("dragleave", (e) => {
+            if (!e.relatedTarget) $("drop").classList.remove("over");
+          });
+          addEventListener("drop", onDrop);
+          addEventListener("paste", (e) => {
+            add([...e.clipboardData.files].map((file) => ({ file, path: file.name })));
+          });
+
+          // without this the other side only notices after a few seconds
+          addEventListener("pagehide", () => {
+            for (const p of peers.values()) if (p.open) tell(p, { t: "bye" });
+          });
+
+          $("url").addEventListener("focus", () => $("url").select());
+          $("copy").addEventListener("click", () => {
+            navigator.clipboard.writeText($("url").value).then(
+              () => toast("Link copied"),
+              () => toast("Couldn't copy to clipboard."),
+            );
+          });
+          $("native").addEventListener("click", () => {
+            navigator.share({ url: $("url").value }).catch(() => {});
+          });
+        }
+
+        // the path is whatever the sender says it is. no climbing out of the folder, no characters
+        // windows chokes on and no invisible ones that make an .exe look like a .jpg
+        function cleanPath(path) {
+          const parts = String(path)
+            .slice(0, 2000)
+            .split(/[/\\]/)
+            .map((s) =>
+              s
+                .replace(/[\p{Cc}\p{Cf}]/gu, "")
+                .replace(/[<>:"|?*]/g, "_")
+                .replace(/[. ]+$/, "")
+                .trim(),
+            )
+            .filter(Boolean);
+          return parts.length ? parts : ["file"];
+        }
+
+        // a sink is somewhere to put bytes: write(blob), close(), abort()
+        async function diskSink(handle) {
+          const out = await handle.createWritable();
+          return {
+            write: (blob) => out.write(blob),
+            close: () => out.close(),
+            abort: () => out.abort(),
+          };
+        }
+
+        async function folderSink(dir, parts) {
+          for (const name of parts.slice(0, -1)) {
+            dir = await dir.getDirectoryHandle(name, { create: true });
+          }
+          const full = parts.at(-1);
+          const dot = full.lastIndexOf(".");
+          const cut = dot > 0 ? dot : full.length;
+          let name = full;
+          // never write over something that's already there
+          for (let i = 1; await exists(dir, name); i++) {
+            name = `${full.slice(0, cut)} (${i})${full.slice(cut)}`;
+          }
+          return diskSink(await dir.getFileHandle(name, { create: true }));
+        }
+
+        async function exists(dir, name) {
+          try {
+            await dir.getFileHandle(name);
+            return true;
+          } catch (err) {
+            return err.name !== "NotFoundError";
+          }
+        }
+
+        function offer(blob, name) {
+          const url = URL.createObjectURL(blob);
+          const a = el("a", { href: url, download: name });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+
+        function memorySink(name) {
+          let parts = [];
+          return {
+            write: async (blob) => void parts.push(blob),
+            close: async () => offer(new Blob(parts), name),
+            abort: async () => void (parts = []),
+          };
+        }
+
+        // browsers without a save dialog for big files still have a private scratch folder on disk
+        async function scratchSink(name) {
+          const root = await navigator.storage.getDirectory();
+          const temp = `dgx-${Date.now()}-${randomId()}`;
+          const handle = await root.getFileHandle(temp, { create: true });
+          const out = await diskSink(handle);
+          return {
+            ...out,
+            async close() {
+              await out.close();
+              offer(await handle.getFile(), name);
+            },
+            async abort() {
+              await out.abort();
+              await root.removeEntry(temp);
+            },
+          };
+        }
+
+        // can't tell when the browser is done copying a download, so old ones go a day later
+        async function sweepScratch() {
+          try {
+            const root = await navigator.storage.getDirectory();
+            for await (const name of root.keys()) {
+              const m = name.match(/^dgx-(\d+)-/);
+              if (m && Date.now() - m[1] > 86400000) await root.removeEntry(name);
+            }
+          } catch {
+            // no scratch folder here
+          }
+        }
+
+        async function startReceiving(secret) {
+          const me = randomId();
+          const files = new Map();
+          let incoming = [];
+          let queue = [];
+          let active = null;
+          let pc = null;
+          let dc = null;
+          let attempt = 0;
+          let failed = 0;
+          let req = 0;
+          let timers = [];
+          let brokers = 0;
+
+          $("own").hidden = false;
+          isBusy = () => !!active || queue.length > 0;
+          say("Looking for the sender…", "info");
+          sweepScratch();
+
+          const setup = await derive(secret);
+          const signal = openSignal(setup, me, onSignal, (up) => {
+            if (up > brokers && !pc) hello();
+            brokers = up;
+          });
+          connect();
+
+          function hello() {
+            signal("host", { t: "hi", from: me, n: attempt });
+          }
+
+          function later(fn, ms) {
+            timers.push(setTimeout(fn, ms));
+          }
+
+          function connect() {
+            timers.forEach(clearTimeout);
+            timers = [];
+            if (dc) dc.onclose = null;
+            pc?.close();
+            pc = dc = null;
+            attempt++;
+            const again = () => {
+              if (pc) return;
+              hello();
+              later(again, 4000);
+            };
+            again();
+            later(() => {
+              if (pc) return;
+              say(
+                brokers
+                  ? "The sender isn't there. Their tab has to stay open, this page keeps looking."
+                  : "Can't reach the signaling servers, trying again…",
+              );
+            }, 12000);
+          }
+
+          async function onSignal(msg) {
+            if (msg.n !== attempt || pc) return;
+            if (msg.t === "full")
+              return say("Too many people are on this link, waiting for a spot…");
+            if (msg.t !== "offer") return;
+            const mine = (pc = newConnection());
+            mine.ondatachannel = (e) => {
+              dc = e.channel;
+              dc.binaryType = "arraybuffer";
+              dc.onmessage = (ev) => onData(ev.data);
+              dc.onclose = lost;
+              if (dc.readyState === "open") opened();
+              else dc.onopen = opened;
+            };
+            mine.onconnectionstatechange = () => {
+              if (mine !== pc) return;
+              if (mine.connectionState === "failed") lost();
+              // wifi hiccups come back within a few seconds, anything longer is worth a fresh start
+              if (mine.connectionState === "disconnected") {
+                later(() => mine === pc && mine.connectionState === "disconnected" && lost(), 6000);
+              }
+            };
+            later(() => mine === pc && dc?.readyState !== "open" && lost(), 25000);
+            try {
+              await mine.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+              await mine.setLocalDescription(await mine.createAnswer());
+              await gathered(mine);
+              if (mine !== pc) return;
+              signal("host", { t: "answer", from: me, n: msg.n, sdp: mine.localDescription.sdp });
+            } catch {
+              if (mine === pc) lost();
+            }
+          }
+
+          async function opened() {
+            const mine = pc;
+            failed = 0;
+            say("Connected.", "info");
+            const route = await routeOf(mine);
+            if (mine === pc) say(`Connected, ${route}.`, "info");
+          }
+
+          function lost() {
+            const wasOpen = failed === 0 && files.size;
+            failed++;
+            if (active) active.live = false;
+            connect();
+            if (wasOpen) {
+              say(
+                "Lost the sender, reconnecting…" +
+                  (active ? " The download picks up from here." : ""),
+              );
+            } else if (failed > 1) {
+              say(
+                "Found the sender, but the two networks won't connect directly. Try another network or " +
+                  "set a TURN server under Network.",
+              );
+            }
+          }
+
+          function tell(msg) {
+            if (dc?.readyState === "open") dc.send(JSON.stringify(msg));
+          }
+
+          function onData(data) {
+            if (typeof data !== "string") return onBytes(data);
+            let msg;
+            try {
+              msg = JSON.parse(data);
+            } catch {
+              return;
+            }
+            if (msg.t === "list") return onList(msg);
+            if (msg.t === "bye") return lost();
+            if (!active || msg.req !== active.req) return;
+            if (msg.t === "start") active.live = true;
+            else if (msg.t === "end") finish(active);
+            else if (msg.t === "fail") fail(active, String(msg.why).slice(0, 200));
+          }
+
+          function onList(msg) {
+            if (msg.first) incoming = [];
+            if (!Array.isArray(msg.files)) return;
+            incoming.push(...msg.files);
+            if (!msg.last) return;
+
+            const ids = new Set(incoming.map((f) => f.id));
+            for (const [id, f] of files) {
+              if (ids.has(id) || f.state === "saved") continue;
+              if (f === active) fail(f, "The sender removed this file.");
+              queue = queue.filter((q) => q !== f);
+              files.delete(id);
+            }
+            for (const { id, path, size: bytes } of incoming) {
+              if (files.has(id) || !Number.isSafeInteger(bytes) || bytes < 0) continue;
+              files.set(id, { id, parts: cleanPath(path), size: bytes, got: 0, state: "" });
+            }
+            drawAll();
+            // back after a drop: ask for the rest of what was running
+            if (active?.sink && !active.live && !active.ended) request(active);
+            else next();
+          }
+
+          function request(f) {
+            f.req = ++req;
+            f.rate = meter();
+            tell({ t: "get", req: f.req, id: f.id, from: f.got });
+          }
+
+          async function next() {
+            if (active || !queue.length || dc?.readyState !== "open") return;
+            const f = (active = queue.shift());
+            Object.assign(f, { got: 0, held: [], heldSize: 0, writing: Promise.resolve() });
+            f.live = f.ended = false;
+            f.state = "busy";
+            draw(f);
+            try {
+              const sink = await f.open();
+              if (active !== f) return sink.abort().catch(() => {});
+              f.sink = sink;
+            } catch {
+              return fail(f, "Couldn't create the file.");
+            }
+            request(f);
+          }
+
+          function onBytes(data) {
+            const f = active;
+            if (!f?.live) return; // leftovers of something that was cancelled
+            f.held.push(data);
+            f.heldSize += data.byteLength;
+            f.got += data.byteLength;
+            if (f.got > f.size) return fail(f, "Got more data than expected.");
+            if (f.heldSize >= BLOCK) flush(f);
+          }
+
+          function flush(f) {
+            const blob = new Blob(f.held);
+            const upTo = f.got;
+            f.held = [];
+            f.heldSize = 0;
+            f.writing = f.writing.then(async () => {
+              if (active !== f) return;
+              await f.sink.write(blob);
+              tell({ t: "ack", req: f.req, got: upTo });
+            });
+            f.writing.catch(() => fail(f, "Couldn't write to disk, it might be full."));
+          }
+
+          async function finish(f) {
+            f.live = false;
+            f.ended = true;
+            if (f.got !== f.size) return fail(f, "The file came through incomplete.");
+            flush(f);
+            try {
+              await f.writing;
+              if (active !== f) return;
+              await f.sink.close();
+            } catch {
+              return fail(f, "Couldn't write to disk, it might be full.");
+            }
+            tell({ t: "ack", req: f.req, got: f.size, done: true });
+            f.state = "saved";
+            settle(f);
+          }
+
+          function fail(f, why) {
+            if (active !== f) return;
+            tell({ t: "stop", req: f.req });
+            f.sink?.abort().catch(() => {});
+            f.state = why ? "failed" : "";
+            if (why) toast(`${f.parts.at(-1)}: ${why}`);
+            settle(f);
+          }
+
+          function settle(f) {
+            active = null;
+            f.sink = null;
+            f.held = [];
+            draw(f);
+            setTitle();
+            next();
+          }
+
+          function enqueue(list, open) {
+            for (const f of list) {
+              if (f === active || queue.includes(f)) continue;
+              f.open = () => open(f);
+              f.state = "waiting";
+              queue.push(f);
+              draw(f);
+            }
+            next();
+          }
+
+          async function plainSink(f) {
+            const name = f.parts.at(-1);
+            if (f.size > SMALL) {
+              try {
+                return await scratchSink(name);
+              } catch {
+                // private window or an old browser, memory it is
+              }
+            }
+            return memorySink(name);
+          }
+
+          async function save(f) {
+            if (f.size > SMALL && window.showSaveFilePicker) {
+              try {
+                const handle = await showSaveFilePicker({ suggestedName: f.parts.at(-1) });
+                return enqueue([f], () => diskSink(handle));
+              } catch (err) {
+                if (err.name === "AbortError") return;
+              }
+            }
+            enqueue([f], plainSink);
+          }
+
+          async function saveAll() {
+            const list = [...files.values()].filter(
+              (f) => !["saved", "busy", "waiting"].includes(f.state),
+            );
+            if (!list.length) return toast("Nothing left to save");
+            if (list.length === 1) return save(list[0]);
+            if (window.showDirectoryPicker) {
+              try {
+                const dir = await showDirectoryPicker({ mode: "readwrite" });
+                return enqueue(list, (f) => folderSink(dir, f.parts));
+              } catch (err) {
+                if (err.name === "AbortError") return;
+              }
+            }
+            enqueue(list, plainSink);
+          }
+
+          function cancel(f) {
+            if (f === active) return fail(f);
+            queue = queue.filter((q) => q !== f);
+            f.state = "";
+            draw(f);
+          }
+
+          function drawAll() {
+            const list = [...files.values()];
+            $("box").hidden = !list.length;
+            const bytes = list.reduce((n, f) => n + f.size, 0);
+            $("total").textContent = `${count(list.length, "file")}, ${size(bytes)}`;
+            $("all").hidden = list.length < 2;
+            for (const f of list) if (!f.row) draw(f);
+            $("list").replaceChildren(...list.map((f) => f.row));
+          }
+
+          function draw(f) {
+            if (!f.row) {
+              const path = f.parts.join("/");
+              const go = button("Save", () => {
+                if (f.state === "busy" || f.state === "waiting") cancel(f);
+                else save(f);
+              });
+              f.row = el(
+                "li",
+                null,
+                el("span", { text: path, title: path }),
+                el("small"),
+                go,
+                el("i"),
+              );
+            }
+            const [, note, go, bar] = f.row.children;
+            const busy = f.state === "busy";
+            f.row.className = busy ? "busy" : "";
+            bar.style.width = busy ? percent(f.got, f.size) + "%" : "0";
+            go.textContent =
+              { busy: "Cancel", waiting: "Cancel", saved: "Save again", failed: "Try again" }[
+                f.state
+              ] || "Save";
+            if (busy) note.textContent = progress(f.got, f.size, f.live ? f.rate(f.got) : 0);
+            else note.textContent = size(f.size) + (f.state ? " · " + f.state : "");
+          }
+
+          $("all").addEventListener("click", saveAll);
+          setInterval(() => {
+            stayAwake(!!active);
+            if (!active) return;
+            draw(active);
+            setTitle(percent(active.got, active.size));
+          }, 500);
+        }
+
+        // qr code, byte mode with medium error correction up to version 9, plenty for a link
+
+        const QR_EC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22]; // ec bytes per block
+        const QR_BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5];
+        const QR_ALIGN = [0, 0, 18, 22, 26, 30, 34, 22, 24, 26]; // second alignment position
+        const QR_MASKS = [
+          (x, y) => (x + y) % 2,
+          (x, y) => y % 2,
+          (x) => x % 3,
+          (x, y) => (x + y) % 3,
+          (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2,
+          (x, y) => ((x * y) % 2) + ((x * y) % 3),
+          (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2,
+          (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2,
+        ];
+
+        function qrBytes(v) {
+          let bits = (16 * v + 128) * v + 64;
+          if (v > 1) {
+            const n = Math.floor(v / 7) + 2;
+            bits -= (25 * n - 10) * n - 55;
+            if (v > 6) bits -= 36;
+          }
+          return bits >> 3;
+        }
+
+        function gfMul(a, b) {
+          let out = 0;
+          for (let i = 7; i >= 0; i--) {
+            out = (out << 1) ^ ((out >> 7) * 0x11d);
+            out ^= ((b >> i) & 1) * a;
+          }
+          return out;
+        }
+
+        function reedSolomon(data, n) {
+          const gen = new Uint8Array(n);
+          gen[n - 1] = 1;
+          let root = 1;
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+              gen[j] = gfMul(gen[j], root);
+              if (j + 1 < n) gen[j] ^= gen[j + 1];
+            }
+            root = gfMul(root, 2);
+          }
+          const rest = new Array(n).fill(0);
+          for (const byte of data) {
+            const f = byte ^ rest.shift();
+            rest.push(0);
+            gen.forEach((g, i) => (rest[i] ^= gfMul(g, f)));
+          }
+          return rest;
+        }
+
+        function bch(value, poly, bits) {
+          let rem = value;
+          const top = 1 << bits;
+          for (let i = 0; i < bits; i++) {
+            rem <<= 1;
+            if (rem & top) rem ^= poly;
+          }
+          return (value << bits) | rem;
+        }
+
+        // rows of 0/1, or null when it doesn't fit
+        function qrCode(str) {
+          const bytes = text.encode(str);
+          let v = 1;
+          while (v < 10 && qrBytes(v) - QR_EC[v] * QR_BLOCKS[v] < bytes.length + 2) v++;
+          if (v === 10) return null;
+
+          const room = qrBytes(v) - QR_EC[v] * QR_BLOCKS[v];
+          const data = [0x40 | (bytes.length >> 4)];
+          bytes.forEach((b, i) =>
+            data.push((((i ? bytes[i - 1] : bytes.length) << 4) & 255) | (b >> 4)),
+          );
+          data.push((bytes.at(-1) << 4) & 255);
+          for (let pad = 0xec; data.length < room; pad ^= 0xec ^ 0x11) data.push(pad);
+
+          // short blocks first, then everything interleaved
+          const n = QR_BLOCKS[v];
+          const short = Math.floor(room / n);
+          const blocks = [];
+          for (let i = 0, at = 0; i < n; i++) {
+            const len = short + (i >= n - (room % n) ? 1 : 0);
+            blocks.push(data.slice(at, at + len));
+            at += len;
+          }
+          const ec = blocks.map((b) => reedSolomon(b, QR_EC[v]));
+          const words = [];
+          for (let i = 0; i <= short; i++)
+            for (const b of blocks) if (i < b.length) words.push(b[i]);
+          for (let i = 0; i < QR_EC[v]; i++) for (const b of ec) words.push(b[i]);
+
+          const dim = v * 4 + 17;
+          const grid = Array.from({ length: dim }, () => new Array(dim).fill(0));
+          const fixed = Array.from({ length: dim }, () => new Array(dim).fill(false));
+          const set = (x, y, on) => {
+            if (x < 0 || y < 0 || x >= dim || y >= dim) return;
+            grid[y][x] = on ? 1 : 0;
+            fixed[y][x] = true;
+          };
+
+          for (let i = 0; i < dim; i++) {
+            set(6, i, i % 2 === 0);
+            set(i, 6, i % 2 === 0);
+          }
+          for (const [cx, cy] of [
+            [3, 3],
+            [dim - 4, 3],
+            [3, dim - 4],
+          ]) {
+            for (let dy = -4; dy <= 4; dy++) {
+              for (let dx = -4; dx <= 4; dx++) {
+                const d = Math.max(Math.abs(dx), Math.abs(dy));
+                set(cx + dx, cy + dy, d !== 2 && d !== 4);
+              }
+            }
+          }
+          if (v > 1) {
+            const spots = v > 6 ? [6, QR_ALIGN[v], dim - 7] : [6, dim - 7];
+            for (const cy of spots) {
+              for (const cx of spots) {
+                // three corners are taken already
+                if (cx === 6 && (cy === 6 || cy === dim - 7)) continue;
+                if (cy === 6 && cx === dim - 7) continue;
+                for (let dy = -2; dy <= 2; dy++) {
+                  for (let dx = -2; dx <= 2; dx++) {
+                    set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+                  }
+                }
+              }
+            }
+          }
+          if (v > 6) {
+            const info = bch(v, 0x1f25, 12);
+            for (let i = 0; i < 18; i++) {
+              const a = dim - 11 + (i % 3);
+              const b = Math.floor(i / 3);
+              set(a, b, (info >> i) & 1);
+              set(b, a, (info >> i) & 1);
+            }
+          }
+          const format = (mask) => {
+            const bits = bch(mask, 0x537, 10) ^ 0x5412; // medium is 00, so it's only the mask
+            const bit = (i) => (bits >> i) & 1;
+            for (let i = 0; i < 6; i++) set(8, i, bit(i));
+            set(8, 7, bit(6));
+            set(8, 8, bit(7));
+            set(7, 8, bit(8));
+            for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+            for (let i = 0; i < 8; i++) set(dim - 1 - i, 8, bit(i));
+            for (let i = 8; i < 15; i++) set(8, dim - 15 + i, bit(i));
+            set(8, dim - 8, 1);
+          };
+          format(0);
+
+          // two columns at a time, snaking up and down from the right
+          let at = 0;
+          for (let right = dim - 1; right > 0; right -= 2) {
+            if (right === 6) right = 5;
+            const up = ((right + 1) & 2) === 0;
+            for (let i = 0; i < dim; i++) {
+              const y = up ? dim - 1 - i : i;
+              for (const x of [right, right - 1]) {
+                if (fixed[y][x] || at >= words.length * 8) continue;
+                grid[y][x] = (words[at >> 3] >> (7 - (at & 7))) & 1;
+                at++;
+              }
+            }
+          }
+
+          const flip = (mask) => {
+            for (let y = 0; y < dim; y++) {
+              for (let x = 0; x < dim; x++) {
+                if (!fixed[y][x] && QR_MASKS[mask](x, y) === 0) grid[y][x] ^= 1;
+              }
+            }
+          };
+          let best = 0;
+          let least = Infinity;
+          for (let mask = 0; mask < 8; mask++) {
+            flip(mask);
+            format(mask);
+            const score = clumps(grid);
+            if (score < least) [best, least] = [mask, score];
+            flip(mask);
+          }
+          flip(best);
+          format(best);
+          return grid;
+        }
+
+        // the two mask rules that matter most: long runs and 2x2 squares of one color
+        function clumps(grid) {
+          const dim = grid.length;
+          let score = 0;
+          for (let a = 0; a < dim; a++) {
+            for (const cell of [(b) => grid[a][b], (b) => grid[b][a]]) {
+              let run = 1;
+              for (let b = 1; b <= dim; b++) {
+                if (b < dim && cell(b) === cell(b - 1)) {
+                  run++;
+                  continue;
+                }
+                if (run >= 5) score += run - 2;
+                run = 1;
+              }
+            }
+          }
+          for (let y = 1; y < dim; y++) {
+            for (let x = 1; x < dim; x++) {
+              const sum = grid[y][x] + grid[y - 1][x] + grid[y][x - 1] + grid[y - 1][x - 1];
+              if (sum % 4 === 0) score += 3;
+            }
+          }
+          return score;
+        }
+
+        function drawQr(svg, str) {
+          const grid = qrCode(str);
+          svg.toggleAttribute("hidden", !grid);
+          if (!grid) return;
+          const dim = grid.length + 8;
+          const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          let d = "";
+          grid.forEach((row, y) =>
+            row.forEach((on, x) => {
+              if (on) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+            }),
+          );
+          path.setAttribute("d", d);
+          path.setAttribute("fill", "#111");
+          svg.setAttribute("viewBox", `0 0 ${dim} ${dim}`);
+          svg.setAttribute("shape-rendering", "crispEdges");
+          svg.replaceChildren(path);
+        }
+
+        $("turnUrl").value = prefs.url;
+        $("turnUser").value = prefs.user;
+        $("turnPass").value = prefs.pass;
+        $("turn").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const url = $("turnUrl").value.trim();
+          if (url && !/^turns?:[^\s/]+$/.test(url))
+            return toast("That should start with turn: or turns:");
+          prefs.url = url;
+          prefs.user = $("turnUser").value.trim();
+          prefs.pass = $("turnPass").value;
+          savePrefs();
+          toast(url ? "Saved, used from the next connection on" : "Cleared");
+        });
+
+        console.debug("v" + DGX_VERSION + "+" + BUILD);
+
+        const secret = location.hash.slice(1);
+        if (!window.RTCPeerConnection || !crypto.subtle) {
+          say("This browser can't do direct connections here. The page needs WebRTC and https.");
+        } else if (!secret) {
+          startSending();
+        } else if (/^[\w-]{22}$/.test(secret)) {
+          startReceiving(unb64(secret));
+        } else {
+          say("That link is incomplete. Copy the whole thing, including the part after the #.");
+          $("own").hidden = false;
+        }
+        addEventListener("hashchange", () => location.reload());
+      })();
+    </script>
+  </body>
+</html>
