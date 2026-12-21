@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  file share - drop files, send the link, they stream straight to the other browser
+  file share - drop files, send the link and a code, they stream straight to the other browser
   files only ever go peer to peer, mqtt brokers just carry the (encrypted) webrtc handshake
   (c) 2026 draggex. MIT license, see LICENSE.
 -->
@@ -138,6 +138,23 @@
       .drop .tools {
         justify-content: center;
       }
+      .opts {
+        gap: 8px 18px;
+        margin-top: 14px;
+        font-size: 13px;
+      }
+      .opts label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+      }
+      .tools input[type="checkbox"] {
+        flex: none;
+        min-height: 0;
+        margin: 0;
+        accent-color: var(--ink);
+      }
       .drop .btn:not(.main) {
         color: var(--ink);
       }
@@ -197,6 +214,41 @@
         font-size: 13px;
         color: var(--mute);
       }
+      .code {
+        margin-top: 8px;
+      }
+      .code label {
+        color: var(--mute);
+        font-size: 13px;
+      }
+      .code input {
+        flex: 0 1 180px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 16px;
+      }
+      .ask {
+        border: 1px solid var(--ink);
+        border-radius: 10px;
+        padding: 18px;
+        margin-top: 16px;
+      }
+      .ask p {
+        margin: 0 0 12px;
+      }
+      .ask .words {
+        font:
+          600 20px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          Consolas,
+          monospace;
+      }
+      .ask .sum {
+        margin: 0 0 12px;
+      }
+      .ask .sum:last-child {
+        margin: 0;
+      }
       .list {
         list-style: none;
         margin: 8px 0 0;
@@ -216,6 +268,10 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      .list em {
+        font-style: normal;
+        color: var(--mute);
       }
       .list small {
         color: var(--mute);
@@ -250,6 +306,13 @@
       details .tools input {
         flex-basis: 160px;
         color: var(--ink);
+      }
+      .hide {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-basis: 100%;
+        cursor: pointer;
       }
       details .btn {
         color: var(--ink);
@@ -306,6 +369,10 @@
             <button class="btn main" id="pick" type="button">Choose files</button>
             <button class="btn" id="pickDir" type="button">Choose folder</button>
           </div>
+          <div class="tools opts">
+            <label><input id="strip" type="checkbox" />Remove photo and video metadata</label>
+            <label><input id="rename" type="checkbox" />Random file names</label>
+          </div>
           <input id="files" type="file" multiple hidden />
           <input id="dir" type="file" webkitdirectory hidden />
         </div>
@@ -321,15 +388,49 @@
               <button class="btn main" id="copy" type="button">Copy link</button>
               <button class="btn" id="native" type="button" hidden>Share</button>
             </div>
+            <div class="tools code">
+              <label for="code">Code</label>
+              <input
+                id="code"
+                type="text"
+                maxlength="32"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <button class="btn" id="codeNew" type="button">New code</button>
+            </div>
             <p class="sum" id="state" role="status"></p>
           </div>
           <svg id="qr" role="img" aria-label="QR code of the link"></svg>
         </div>
-        <div id="people" hidden>
-          <div class="head"><h2>Receivers</h2></div>
-          <ul class="list" id="peers"></ul>
-        </div>
       </section>
+
+      <div id="doors"></div>
+
+      <section id="guest" hidden>
+        <div class="head">
+          <h2>Receiver</h2>
+          <span>This link is used up, nobody else can open it.</span>
+          <button class="btn" id="relink" type="button">New link</button>
+        </div>
+        <ul class="list" id="peers"></ul>
+      </section>
+
+      <form class="ask" id="enter" autocomplete="off" hidden>
+        <p>The sender picked a code for these files. Ask them for it.</p>
+        <div class="tools code">
+          <input
+            id="codeIn"
+            type="text"
+            maxlength="32"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-label="Code"
+          />
+          <button class="btn main" type="submit">Continue</button>
+        </div>
+      </form>
 
       <section id="box" hidden>
         <div class="head">
@@ -343,9 +444,10 @@
       <details>
         <summary>Network</summary>
         <p>
-          Files go straight from one browser to the other. If two networks refuse to talk directly,
-          a TURN server can pass the encrypted data along. One side having it is enough. Saved in
-          this browser only.
+          Files go straight from one browser to the other, so the two sides see each other's IP. A
+          TURN server in between hides that and also helps when two networks refuse to talk
+          directly. It only gets sealed data, but it does see both IPs, like the signaling servers
+          do. Saved in this browser only.
         </p>
         <form class="tools" id="turn" autocomplete="off">
           <input
@@ -358,6 +460,10 @@
           <input id="turnUser" type="text" placeholder="Username" aria-label="TURN username" />
           <input id="turnPass" type="password" placeholder="Password" aria-label="TURN password" />
           <button class="btn" type="submit">Save</button>
+          <label class="hide"
+            ><input id="hide" type="checkbox" />Hide my IP from the other side, only connect through
+            the TURN server</label
+          >
         </form>
       </details>
       <p class="sum" id="own" hidden><a href="./">Send your own files</a></p>
@@ -368,7 +474,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.0.0";
+        const DGX_VERSION = "1.1.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -378,21 +484,48 @@
           "wss://broker.hivemq.com:8884/mqtt",
           "wss://test.mosquitto.org:8081/mqtt",
         ];
-        const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
+        const STUN = "stun:stun.cloudflare.com:3478";
 
-        const CHUNK = 64 * 1024; // biggest message every browser is fine with
+        const CHUNK = 60 * 1024; // with the seal around it this stays under 64 KB, fine everywhere
         const BLOCK = 1024 * 1024; // read from and written to disk in these
         const BUFFER = 4 * BLOCK; // how much may sit in the data channel
         const WINDOW = 16 * BLOCK; // how far the sender may run ahead of the other side's disk
         const SMALL = 64 * BLOCK; // below this a file is just kept in memory until it's done
-        const MAX_PEERS = 20;
+        const MAX_DOORS = 5; // people who may be at the door at once
+        const MAX_TRIES = 5; // wrong codes before the link locks
+
+        // one byte each, for the words both sides compare
+        const WORDS = `
+          acorn actor album alley amber anchor angle apple april apron arrow atlas autumn bacon
+          badge bakery bamboo banana banjo barrel basket beach beaver bench berry bicycle bishop
+          blanket blossom boat bottle bridge broom bucket butter button cabin cactus camel
+          camera canal candle canyon carpet carrot castle cattle cedar cello chalk cherry
+          chimney circus clover coconut comet compass copper coral cotton cousin cradle crayon
+          cricket crown crystal curtain daisy dancer desert diamond dinner doctor dolphin donkey
+          dragon drawer drum eagle earth easel echo elbow elephant ember engine envelope falcon
+          farmer feather fence ferry fiddle finger flag flute forest fossil fountain fox frost
+          galaxy garden garlic giant ginger giraffe glacier globe goose grape guitar hammer
+          harbor harvest hazel helmet hermit honey horizon hotel hunter iceberg igloo island
+          ivory jacket jaguar jelly jigsaw jungle kettle kingdom kitchen kite koala ladder
+          lagoon lantern laptop lemon leopard library lily lion lizard lobster magnet mango
+          maple marble market meadow melon mirror monkey moon mosaic mountain museum mushroom
+          napkin needle nest noodle nurse oasis ocean olive onion orange orchid otter oven
+          oyster paddle palace panda paper parrot peach pelican pencil penguin pepper piano
+          pigeon pillow pirate planet plum pocket pony potato prince pumpkin puzzle pyramid
+          quilt rabbit radio raven ribbon river robot rocket saddle salmon sandal saturn scarf
+          shadow shark sheep silver singer spider spoon squirrel statue stone summer sunset swan
+          table teapot temple thunder tiger tomato tower tractor trumpet tulip tunnel turtle
+          umbrella valley velvet village violin volcano waffle wagon walnut walrus whale willow
+          window winter wizard wolf yogurt zebra zipper tuba`
+          .trim()
+          .split(/\s+/);
 
         const $ = (id) => document.getElementById(id);
         const text = new TextEncoder();
         const prefs = loadPrefs();
 
         function loadPrefs() {
-          const base = { url: "", user: "", pass: "" };
+          const base = { url: "", user: "", pass: "", hide: false, strip: true, rename: true };
           try {
             return { ...base, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
           } catch {
@@ -554,9 +687,11 @@
         function mqtt(url, topic, onMessage, onState) {
           let ws;
           let ready = false;
+          let closed = false;
           let tries = 0;
 
           function open() {
+            if (closed) return;
             let buf = new Uint8Array(0);
             let heard = Date.now();
             let ping;
@@ -617,6 +752,7 @@
               clearTimeout(giveUp);
               clearInterval(ping);
               ready = false;
+              if (closed) return;
               onState();
               setTimeout(open, Math.min(30000, 1000 * 2 ** tries++));
             };
@@ -625,10 +761,190 @@
           open();
           return {
             ready: () => ready,
+            close() {
+              closed = true;
+              ws?.close();
+            },
             publish(to, payload) {
               if (ready && ws.readyState === 1) ws.send(mqttPacket(0x30, mqttString(to), payload));
             },
           };
+        }
+
+        function be(bytes) {
+          return BigInt("0x" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(""));
+        }
+
+        function powMod(base, exp, mod) {
+          let out = 1n;
+          for (base %= mod; exp; exp >>= 1n) {
+            if (exp & 1n) out = (out * base) % mod;
+            base = (base * base) % mod;
+          }
+          return out;
+        }
+
+        // cpace (draft-irtf-cfrg-cpace) on curve25519. both sides turn the code into a starting
+        // point on the curve and do a normal key exchange from there. with a different code the
+        // keys don't match, and nothing that was sent helps to try codes at home
+        async function codePoint(code, context) {
+          const field = (bytes) => join([bytes.length], bytes);
+          const name = field(text.encode("CPace255"));
+          const pass = field(text.encode(code));
+          const pad = new Uint8Array(Math.max(0, 127 - name.length - pass.length));
+          const input = join(name, pass, field(pad), field(context), [0]);
+          const hash = new Uint8Array(await crypto.subtle.digest("SHA-512", input)).slice(0, 32);
+          hash[31] &= 127;
+
+          // elligator 2, lands every hash on the curve
+          const P = 2n ** 255n - 19n;
+          const A = 486662n;
+          const x = be(hash.reverse());
+          let u = (-A * powMod(1n + 2n * x * x, P - 2n, P)) % P;
+          const square = powMod((((u * u + A * u + 1n) * u) % P) + P, (P - 1n) / 2n, P);
+          if (square === P - 1n) u = -A - u;
+          u = ((u % P) + P) % P;
+          const out = Uint8Array.from({ length: 32 }, (_, i) =>
+            Number((u >> BigInt(8 * i)) & 255n),
+          );
+          return crypto.subtle.importKey("raw", out, "X25519", false, []);
+        }
+
+        // our half of the exchange: a random number times the point the code stands for
+        async function codeShare(code, context) {
+          const point = await codePoint(code, context);
+          const { privateKey } = await crypto.subtle.generateKey("X25519", false, ["deriveBits"]);
+          const mult = async (pub) =>
+            new Uint8Array(
+              await crypto.subtle.deriveBits({ name: "X25519", public: pub }, privateKey, 256),
+            );
+          return {
+            share: b64(await mult(point)),
+            async meet(other) {
+              const theirs = unb64(other);
+              return mult(await crypto.subtle.importKey("raw", theirs, "X25519", false, []));
+            },
+          };
+        }
+
+        async function sha256(bytes) {
+          return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        }
+
+        // ties everything to this exact webrtc connection, so nobody can sit in between and
+        // pass the messages on
+        function fingerprints(host, guest) {
+          const find = (d) => d.sdp.match(/a=fingerprint:(\S+ \S+)/i)[1].toLowerCase();
+          return find(host) + " " + find(guest);
+        }
+
+        // all keys of one connection. needs the link and the code (or the resume token), and
+        // changes completely when any message of the handshake was touched
+        async function sessionKeys(secret, shared, transcript) {
+          const ikm = join(secret, shared);
+          const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+          const salt = await sha256(text.encode(JSON.stringify(transcript)));
+          const bits = async (label, more = []) =>
+            new Uint8Array(
+              await crypto.subtle.deriveBits(
+                {
+                  name: "HKDF",
+                  hash: "SHA-256",
+                  salt,
+                  info: join(text.encode("dgx-share " + label), more),
+                },
+                base,
+                256,
+              ),
+            );
+          const aes = async (label, use) =>
+            crypto.subtle.importKey("raw", await bits(label), "AES-GCM", false, [use]);
+          return {
+            aes,
+            hostTag: b64(await bits("host tag")),
+            guestTag: b64(await bits("guest tag")),
+            token: await bits("resume"),
+            words: async (reveal) =>
+              [...(await bits("words", reveal)).slice(0, 4)].map((b) => WORDS[b]).join(" "),
+          };
+        }
+
+        function transcript(prints, hello, reply) {
+          return [
+            prints,
+            hello.mode,
+            hello.nonce,
+            hello.share,
+            hello.commit,
+            reply.nonce,
+            reply.share,
+          ];
+        }
+
+        function sameTag(a, b) {
+          if (typeof a !== "string" || a.length !== b.length) return false;
+          let diff = 0;
+          for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+          return diff === 0;
+        }
+
+        // webrtc already encrypts, this is a second layer with keys that need the link and the
+        // code. messages are numbered, so dropping, repeating or swapping them breaks the seal
+        async function sealed(dc, keys, mine, theirs, onMessage, onBroken) {
+          const lockKey = await keys.aes(mine + " key", "encrypt");
+          const openKey = await keys.aes(theirs + " key", "decrypt");
+          let sent = 0;
+          let got = 0;
+          let sending = Promise.resolve();
+          let reading = Promise.resolve();
+          const number = (n) => {
+            const iv = new Uint8Array(12);
+            new DataView(iv.buffer).setBigUint64(4, BigInt(n));
+            return { name: "AES-GCM", iv };
+          };
+
+          function push(kind, bytes) {
+            const box = crypto.subtle.encrypt(number(sent++), lockKey, join([kind], bytes));
+            sending = sending.then(async () => {
+              const ready = await box;
+              if (dc.readyState === "open") dc.send(ready);
+            });
+            sending.catch(onBroken);
+            return sending;
+          }
+
+          return {
+            tell: (msg) => push(0, text.encode(JSON.stringify(msg))),
+            bytes: (chunk) => push(1, chunk),
+            take(data) {
+              const box = crypto.subtle.decrypt(number(got++), openKey, data);
+              box.catch(() => {}); // handled in order below
+              reading = reading.then(async () => {
+                const plain = new Uint8Array(await box);
+                const body = plain.subarray(1);
+                onMessage(plain[0] ? body : JSON.parse(new TextDecoder().decode(body)));
+              });
+              reading.catch(onBroken);
+            },
+          };
+        }
+
+        // case, spaces and dashes don't count, phones like to add them
+        function cleanCode(code) {
+          return code
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/[\s\p{Pd}]/gu, "")
+            .slice(0, 32);
+        }
+
+        function randomCode() {
+          // 4294000000 is the last full million that fits, above it some codes would be likelier
+          let n;
+          do n = crypto.getRandomValues(new Uint32Array(1))[0];
+          while (n >= 4294000000);
+          const digits = String(n % 1000000).padStart(6, "0");
+          return digits.slice(0, 3) + " " + digits.slice(3);
         }
 
         // same message goes out on every broker, whoever is first wins
@@ -658,26 +974,43 @@
             mqtt(url, mine, receive, () => onState(links.filter((l) => l.ready()).length)),
           );
 
-          return async (who, msg) => {
+          async function send(who, msg) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const how = { name: "AES-GCM", iv, additionalData: text.encode(topic(who)) };
             const sealed = await crypto.subtle.encrypt(how, key, text.encode(JSON.stringify(msg)));
             const payload = join(iv, new Uint8Array(sealed));
             for (const l of links) l.publish(topic(who), payload);
-          };
+          }
+
+          return { send, close: () => links.forEach((l) => l.close()) };
+        }
+
+        function wordBox(intro, words, hint, ...buttons) {
+          return el(
+            "div",
+            { class: "ask" },
+            el("p", { text: intro }),
+            el("p", { class: "words", text: words }),
+            el("p", { class: "sum", text: hint }),
+            buttons.length ? el("div", { class: "tools" }, ...buttons) : null,
+          );
         }
 
         function newConnection() {
-          const iceServers = [{ urls: STUN }];
-          if (prefs.url) {
-            iceServers.push({ urls: prefs.url, username: prefs.user, credential: prefs.pass });
+          // relay only means no stun and no address of ours in the handshake
+          if (prefs.hide) {
+            return new RTCPeerConnection({
+              iceServers: [turn(prefs)],
+              iceTransportPolicy: "relay",
+            });
           }
-          try {
-            return new RTCPeerConnection({ iceServers });
-          } catch {
-            say("That TURN server address doesn't work, going without it.");
-            return new RTCPeerConnection({ iceServers: iceServers.slice(0, 1) });
-          }
+          return new RTCPeerConnection({
+            iceServers: [{ urls: STUN }, ...(prefs.url ? [turn(prefs)] : [])],
+          });
+        }
+
+        function turn({ url, user, pass }) {
+          return { urls: url, username: user, credential: pass };
         }
 
         // one message with all candidates in it instead of a trickle, brokers like that better
@@ -732,6 +1065,151 @@
           locking = false;
         }
 
+        // photos and videos carry the place, time and camera along. returns a copy without that,
+        // or null for types it doesn't know
+        async function withoutMeta(file) {
+          const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+          const at = (from, to) => String.fromCharCode(...head.slice(from, to));
+          if (at(4, 8) === "ftyp") {
+            return /^(he|mi|ms|av)/.test(at(8, 12)) ? null : cleanVideo(file);
+          }
+          const clean =
+            (head[0] === 0xff && head[1] === 0xd8 && cleanJpeg) ||
+            (at(1, 4) === "PNG" && cleanPng) ||
+            (at(0, 4) === "RIFF" && at(8, 12) === "WEBP" && cleanWebp);
+          if (!clean || file.size > 200 * BLOCK) return null;
+          return new Blob(clean(new Uint8Array(await file.arrayBuffer())));
+        }
+
+        const tagAt = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+        const viewOf = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+
+        function cleanJpeg(b) {
+          const view = viewOf(b);
+          const out = [b.subarray(0, 2)];
+          let turn = 0;
+          let i = 2;
+          while (b[i] === 0xff && b[i + 1] !== 0xda) {
+            if (b[i + 1] === 0xff) {
+              i++;
+              continue;
+            }
+            const type = b[i + 1];
+            const end = i + 2 + view.getUint16(i + 2);
+            const label = tagAt(b, i + 4);
+            if (type === 0xe1 && label === "Exif") turn ||= orientation(b.subarray(i + 10, end));
+            // what stays: jfif, color profile, adobe color info and everything that isn't extra
+            const extra = (type >= 0xe0 && type <= 0xef) || type === 0xfe;
+            const keep = type === 0xe0 || type === 0xee || (type === 0xe2 && label === "ICC_");
+            if (!extra || keep) out.push(b.subarray(i, end));
+            i = end;
+          }
+          if (b[i] !== 0xff) throw new Error("not a jpeg after all");
+          // phones store the turn as metadata, without it the photo would lie on its side
+          if (turn > 1) {
+            const exif = [0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8];
+            exif.push(0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0, 0, 0, 0, 0);
+            out.splice(1, 0, new Uint8Array(exif));
+          }
+          // some phones hide a second picture or a clip behind the end
+          let end = i + 2;
+          while (end < b.length && !(b[end] === 0xff && b[end + 1] === 0xd9)) end++;
+          out.push(b.subarray(i, end + 2));
+          return out;
+        }
+
+        function orientation(tiff) {
+          try {
+            const view = viewOf(tiff);
+            const little = tiff[0] === 0x49;
+            const dir = view.getUint32(4, little);
+            for (let k = 0; k < view.getUint16(dir, little); k++) {
+              const entry = dir + 2 + k * 12;
+              if (view.getUint16(entry, little) !== 0x112) continue;
+              const turn = view.getUint16(entry + 8, little);
+              return turn <= 8 ? turn : 0;
+            }
+          } catch {
+            // broken exif, goes away anyway
+          }
+          return 0;
+        }
+
+        function cleanPng(b) {
+          const view = viewOf(b);
+          const out = [b.subarray(0, 8)];
+          for (let i = 8; i + 12 <= b.length; ) {
+            const type = tagAt(b, i + 4);
+            const end = i + 12 + view.getUint32(i);
+            if (!["tEXt", "zTXt", "iTXt", "eXIf", "tIME"].includes(type))
+              out.push(b.subarray(i, end));
+            i = end;
+            if (type === "IEND") break;
+          }
+          return out;
+        }
+
+        function cleanWebp(b) {
+          const view = viewOf(b);
+          const parts = [];
+          for (let i = 12; i + 8 <= b.length; ) {
+            const type = tagAt(b, i);
+            const len = view.getUint32(i + 4, true);
+            const end = i + 8 + len + (len % 2);
+            if (type === "VP8X") b[i + 8] &= ~12; // the flags for exif and xmp
+            if (type !== "EXIF" && type !== "XMP ") parts.push(b.subarray(i, end));
+            i = end;
+          }
+          const head = b.slice(0, 12);
+          viewOf(head).setUint32(4, 4 + parts.reduce((n, p) => n + p.length, 0), true);
+          return [head, ...parts];
+        }
+
+        // mp4 and mov. nothing may move in here, so it's blanked instead of cut out
+        async function cleanVideo(file) {
+          const out = [];
+          let found = false;
+          for (let i = 0; i < file.size; ) {
+            const head = new Uint8Array(await file.slice(i, i + 16).arrayBuffer());
+            if (head.length < 8) return null;
+            const type = tagAt(head, 4);
+            let len = viewOf(head).getUint32(0);
+            if (len === 1) len = Number(viewOf(head).getBigUint64(8));
+            if (len === 0) len = file.size - i;
+            if (len < 8 || i + len > file.size) return null;
+            if (["moov", "udta", "meta", "uuid"].includes(type)) {
+              if (len > 200 * BLOCK) return null;
+              const box = new Uint8Array(await file.slice(i, i + len).arrayBuffer());
+              blankBoxes(box, 0, box.length);
+              out.push(box);
+              found ||= type === "moov";
+            } else {
+              out.push(file.slice(i, i + len));
+            }
+            i += len;
+          }
+          return found ? new Blob(out) : null;
+        }
+
+        function blankBoxes(b, from, to) {
+          const view = viewOf(b);
+          for (let i = from; i + 8 <= to; ) {
+            const type = tagAt(b, i + 4);
+            const len = view.getUint32(i) || to - i;
+            if (len < 8 || i + len > to) throw new Error("odd box size");
+            if (["udta", "meta", "uuid"].includes(type)) {
+              b.set(text.encode("free"), i + 4);
+              b.fill(0, i + 8, i + len);
+            } else if (["moov", "trak", "mdia"].includes(type)) {
+              blankBoxes(b, i + 8, i + len);
+            } else if (["mvhd", "tkhd", "mdhd"].includes(type)) {
+              // when it was recorded
+              b.fill(0, i + 12, i + (b[i + 8] === 1 ? 28 : 20));
+            }
+            i += len;
+          }
+        }
+
         let isBusy = () => false;
         addEventListener("beforeunload", (e) => {
           if (isBusy()) e.preventDefault();
@@ -743,20 +1221,24 @@
 
         function startSending() {
           const files = new Map();
-          const peers = new Map();
-          let signal = null;
-          let named = 0;
+          let peers = new Map();
+          let link = null;
+          let guest = null; // the one person who was let in
+          let row = null;
+          const aliases = new Map();
 
           $("send").hidden = false;
-          isBusy = () => [...peers.values()].some((p) => p.open);
+          isBusy = () => !!guest || [...peers.values()].some((p) => p.words);
 
           async function share() {
-            const secret = crypto.getRandomValues(new Uint8Array(16));
+            const secret = crypto.getRandomValues(new Uint8Array(32));
             const url = location.href.split("#")[0] + "#" + b64(secret);
+            const mine = (link = { secret, tries: 0, up: 0, signal: null });
             $("url").value = url;
             $("native").hidden = !navigator.share;
             $("share").hidden = false;
-            $("state").textContent = "Connecting…";
+            $("guest").hidden = true;
+            setCode(randomCode());
             // no point in a code for a phone that can't open the address
             if (
               location.protocol === "file:" ||
@@ -771,28 +1253,103 @@
               drawQr($("qr"), url);
             }
             const setup = await derive(secret);
-            signal = openSignal(setup, "host", onSignal, (up) => {
-              $("state").textContent = up
-                ? "Ready. Keep this tab open until everyone has their files."
-                : "Can't reach the signaling servers, trying again…";
+            mine.room = setup.room;
+            if (link !== mine) return;
+            mine.signal = openSignal(setup, "host", onSignal, (up) => {
+              mine.up = up;
+              if (link === mine) drawState();
             });
           }
 
-          function add(list) {
+          // throws everyone out, the old link is dead for good
+          function relink() {
+            if (guest?.peer?.job && !confirm("Stop the running download and make a new link?"))
+              return;
+            link.signal?.close();
+            const old = [...peers.values()];
+            peers = new Map();
+            guest = null;
+            row = null;
+            for (const p of old) drop(p);
+            $("peers").replaceChildren();
+            share();
+          }
+
+          function drawState() {
+            const n = link.tries;
+            const bits = [];
+            if (n >= MAX_TRIES)
+              bits.push("Locked after too many wrong codes. Set a new code to unlock.");
+            else if (!link.up)
+              bits.push(
+                link.signal ? "Can't reach the signaling servers, trying again…" : "Connecting…",
+              );
+            else
+              bits.push(
+                "Ready, works for one person. Keep this tab open and send the code separately from the link.",
+              );
+            if (n && n < MAX_TRIES) bits.push(count(n, "wrong code") + " so far.");
+            $("state").textContent = bits.join(" ");
+          }
+
+          function setCode(shown) {
+            link.code = cleanCode(shown);
+            link.shown = $("code").value = shown;
+            link.tries = 0;
+            drawState();
+            // whoever is still typing needs to start over with the new one
+            for (const p of peers.values()) if (p.open && !p.box) greet(p);
+          }
+
+          async function add(list) {
+            const known = [...files.values()].map((f) => f.from);
             const fresh = list.filter(
               ({ file, path }) =>
-                ![...files.values()].some(
-                  (f) =>
-                    f.path === path &&
-                    f.file.size === file.size &&
-                    f.file.lastModified === file.lastModified,
+                !known.some(
+                  (k) =>
+                    k.path === path &&
+                    k.file.size === file.size &&
+                    k.file.lastModified === file.lastModified,
                 ),
             );
             if (!fresh.length) return;
-            for (const { file, path } of fresh) files.set(randomId(), { file, path });
             say("");
-            if (!$("url").value) share();
+            if (!link) share();
+            const { strip, rename } = prefs;
+            for (const from of fresh) {
+              let clean = null;
+              if (strip) clean = await withoutMeta(from.file).catch(() => null);
+              files.set(randomId(), {
+                from,
+                file: clean || from.file,
+                path: rename ? alias(from.path) : from.path,
+                clean: !!clean,
+                strip,
+              });
+            }
             changed();
+          }
+
+          // same folder, same new name, so the structure survives. the ending has to stay or
+          // nothing would open it
+          function alias(path) {
+            const parts = path.split("/");
+            const ext =
+              parts
+                .pop()
+                .match(/\.[a-z0-9]{1,8}$/i)?.[0]
+                .toLowerCase() || "";
+            const dirs = parts.map((_, i) => {
+              const dir = parts.slice(0, i + 1).join("/");
+              if (!aliases.has(dir)) aliases.set(dir, randomName());
+              return aliases.get(dir);
+            });
+            return [...dirs, randomName() + ext].join("/");
+          }
+
+          function randomName() {
+            const bytes = crypto.getRandomValues(new Uint8Array(6));
+            return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
           }
 
           function changed() {
@@ -804,8 +1361,12 @@
                 el(
                   "li",
                   null,
-                  el("span", { text: f.path, title: f.path }),
-                  el("small", { text: size(f.file.size) }),
+                  el(
+                    "span",
+                    { text: f.from.path, title: f.from.path },
+                    f.path === f.from.path ? null : el("em", { text: " → " + f.path }),
+                  ),
+                  el("small", { text: size(f.file.size) + (f.strip ? cleaned(f) : "") }),
                   button("Remove", () => {
                     files.delete(id);
                     changed();
@@ -813,7 +1374,11 @@
                 ),
               ),
             );
-            for (const p of peers.values()) if (p.open) sendList(p);
+            if (guest?.peer) sendList(guest.peer);
+          }
+
+          function cleaned(f) {
+            return f.clean ? " · metadata removed" : " · metadata kept";
           }
 
           function sendList(p) {
@@ -826,10 +1391,16 @@
           }
 
           function tell(p, msg) {
+            return p.box.tell(msg);
+          }
+
+          // before there are keys, only used for the handshake
+          function plain(p, msg) {
             if (p.dc.readyState === "open") p.dc.send(JSON.stringify(msg));
           }
 
           async function onSignal(msg) {
+            const { signal } = link;
             const p = peers.get(msg.from);
             if (msg.t === "answer") {
               if (!p || p.n !== msg.n || p.pc.signalingState !== "have-local-offer") return;
@@ -841,52 +1412,171 @@
               return;
             }
             if (msg.t !== "hi" || typeof msg.from !== "string") return;
+            // the link is for one person, everyone else doesn't even get an answer to connect to
+            if (guest && msg.from !== guest.id)
+              return signal.send(msg.from, { t: "taken", n: msg.n });
             if (p && msg.n <= p.n) {
               // they're still asking, so the offer got lost somewhere
-              if (msg.n === p.n && p.offer && !p.open) signal(msg.from, p.offer);
+              if (msg.n === p.n && p.offer && !p.open) signal.send(msg.from, p.offer);
               return;
             }
-            if (p) drop(p);
-            const live = [...peers.values()].filter((q) => !q.gone).length;
-            if (live >= MAX_PEERS) return signal(msg.from, { t: "full", n: msg.n });
-            connect(msg.from, msg.n, p);
+            // the running connection of the guest stays until the new one has proven itself
+            if (p && p !== guest?.peer) drop(p);
+            if (!p && peers.size >= MAX_DOORS)
+              return signal.send(msg.from, { t: "full", n: msg.n });
+            connect(msg.from, msg.n);
           }
 
-          async function connect(id, n, before) {
+          async function connect(id, n) {
             const pc = newConnection();
             const dc = pc.createDataChannel("files");
             const p = { id, n, pc, dc, open: false, gone: false, job: null, wake: () => {} };
-            // same person coming back keeps their row
-            p.label = before?.label || "";
-            p.done = before?.done || new Set();
-            p.row = before?.row || null;
             peers.set(id, p);
 
             dc.binaryType = "arraybuffer";
             dc.bufferedAmountLowThreshold = BUFFER / 2;
             dc.onbufferedamountlow = () => p.wake();
             dc.onclose = () => drop(p);
-            dc.onmessage = (e) => onRequest(p, e.data);
-            dc.onopen = async () => {
+            dc.onmessage = (e) => {
+              if (typeof e.data !== "string") p.box?.take(e.data);
+              else if (!p.box) onJoin(p, e.data).catch(() => drop(p));
+            };
+            dc.onopen = () => {
               p.open = true;
-              p.label ||= "Receiver " + ++named;
-              sendList(p);
-              draw(p);
-              p.route = await routeOf(pc);
-              draw(p);
+              greet(p);
             };
             pc.onconnectionstatechange = () => pc.connectionState === "failed" && drop(p);
             setTimeout(() => p.open || drop(p), 40000);
+            setTimeout(() => p.box || drop(p), 600000); // left standing at the code
 
             try {
               await pc.setLocalDescription(await pc.createOffer());
               await gathered(pc);
               if (p.gone) return;
               p.offer = { t: "offer", n, sdp: pc.localDescription.sdp };
-              signal(id, p.offer);
+              link.signal.send(id, p.offer);
             } catch {
               drop(p);
             }
+          }
+
+          // first message on a new connection, one of these is good for exactly one try
+          async function greet(p) {
+            const { code, room, tries } = link;
+            const hello = { t: "hello", mode: guest ? "resume" : "code", nonce: randomId(32) };
+            p.hello = null;
+            if (!guest && tries >= MAX_TRIES) return plain(p, { t: "locked" });
+            try {
+              const prints = fingerprints(p.pc.localDescription, p.pc.remoteDescription);
+              const context = await sha256(text.encode(room + " " + prints));
+              const pake = guest ? null : await codeShare(code, context);
+              // settled now, shown later. keeps a middleman from fishing for matching words
+              const reveal = crypto.getRandomValues(new Uint8Array(32));
+              hello.share = pake?.share || "";
+              hello.commit = b64(await sha256(reveal));
+              if (p.gone || p.box || code !== link.code) return;
+              p.hello = { msg: hello, pake, reveal, prints };
+              plain(p, hello);
+            } catch {
+              drop(p);
+            }
+          }
+
+          async function onJoin(p, data) {
+            const msg = JSON.parse(data);
+            const hello = p.hello;
+            if (msg.t !== "join" || !hello || msg.to !== hello.msg.nonce) return;
+            p.hello = null;
+            const mine = link;
+            const resume = hello.msg.mode === "resume";
+            // counts as wrong until it turns out right, or many at once would get extra tries
+            if (!resume && mine.tries++ >= MAX_TRIES) return plain(p, { t: "locked" });
+
+            let keys = null;
+            try {
+              const shared = resume ? guest.token : await hello.pake.meet(msg.share);
+              keys = await sessionKeys(
+                mine.secret,
+                shared,
+                transcript(hello.prints, hello.msg, msg),
+              );
+            } catch {
+              // a share that isn't a proper point, same as a wrong code
+            }
+            if (p.gone || link !== mine) return;
+            if (!keys || !sameTag(msg.tag, keys.guestTag)) {
+              if (resume) return drop(p);
+              drawState();
+              plain(p, { t: "wrong", left: Math.max(0, MAX_TRIES - mine.tries) });
+              return greet(p);
+            }
+            if (!resume) mine.tries = Math.max(0, mine.tries - 1);
+            if (!resume && guest) return drop(p);
+
+            const box = await sealed(
+              p.dc,
+              keys,
+              "host",
+              "guest",
+              (m) => onRequest(p, m),
+              () => drop(p),
+            );
+            const words = await keys.words(hello.reveal);
+            if (p.gone) return;
+            plain(p, { t: "ok", tag: keys.hostTag, reveal: b64(hello.reveal) });
+            p.box = box;
+            if (resume) return letIn(p);
+            p.token = keys.token;
+            p.words = words;
+            knock(p);
+            drawState();
+          }
+
+          function knock(p) {
+            const allow = button("Allow", () => {
+              if (guest) return;
+              guest = { id: p.id, token: p.token, saved: new Set() };
+              letIn(p);
+            });
+            allow.classList.add("main");
+            const deny = button("Deny", () => {
+              tell(p, { t: "no" }).finally(() => setTimeout(() => drop(p), 500));
+              p.door.remove();
+              // they knew the code, so it's not a secret anymore
+              setCode(randomCode());
+              toast("Denied, and the code was changed");
+            });
+            p.door = wordBox(
+              "Someone has the link and the right code. Their safety words:",
+              p.words,
+              "Ask them to read you their words, on a call for example. Only allow them if all four match.",
+              allow,
+              deny,
+            );
+            $("doors").append(p.door);
+          }
+
+          async function letIn(p) {
+            const before = guest.peer;
+            guest.peer = p;
+            if (before) drop(before);
+            for (const other of [...peers.values()]) {
+              if (other === p) continue;
+              if (other.box) tell(other, { t: "taken" });
+              else plain(other, { t: "taken" });
+              other.words = null;
+              other.door?.remove();
+              setTimeout(() => drop(other), 500);
+            }
+            p.words = null;
+            p.door?.remove();
+            $("share").hidden = true;
+            $("guest").hidden = false;
+            tell(p, { t: "in" });
+            sendList(p);
+            draw();
+            p.route = await routeOf(p.pc);
+            draw();
           }
 
           function drop(p) {
@@ -894,18 +1584,17 @@
             p.gone = true;
             p.open = false;
             p.job = null;
+            p.words = null;
+            p.door?.remove();
             p.wake();
             p.pc.close();
-            draw(p);
+            if (peers.get(p.id) === p) peers.delete(p.id);
+            if (guest?.peer === p) guest.peer = null;
+            draw();
           }
 
-          function onRequest(p, data) {
-            let msg;
-            try {
-              msg = JSON.parse(data);
-            } catch {
-              return;
-            }
+          function onRequest(p, msg) {
+            if (guest?.peer !== p) return; // nothing before they're let in
             if (msg.t === "get") {
               stream(p, msg);
             } else if (p.job && msg.req === p.job.req) {
@@ -914,22 +1603,31 @@
               } else if (msg.t === "ack") {
                 p.job.acked = Math.max(p.job.acked, Number(msg.got) || 0);
                 if (msg.done) {
-                  p.done.add(p.job.id);
+                  guest.saved.add(p.job.id);
                   p.job = null;
                 }
               }
               p.wake();
             }
-            draw(p);
+            draw();
           }
 
           async function stream(p, { req, id, from }) {
-            const file = files.get(id)?.file;
+            const entry = files.get(id);
+            const file = entry?.file;
             if (!file || !Number.isSafeInteger(from) || from < 0 || from > file.size) {
               return tell(p, { t: "fail", req, why: "The sender removed this file." });
             }
-            const job = { req, id, file, sent: from, acked: from, rate: meter() };
-            const alive = () => p.job === job && p.dc.readyState === "open";
+            const job = {
+              req,
+              id,
+              file,
+              name: entry.from.path,
+              sent: from,
+              acked: from,
+              rate: meter(),
+            };
+            const alive = () => p.job === job && p.open;
             p.job = job;
             p.wake();
             tell(p, { t: "start", req });
@@ -950,8 +1648,8 @@
                     return tell(p, { t: "fail", req, why: "The sender removed this file." });
                   }
                   const chunk = new Uint8Array(block, i, Math.min(CHUNK, block.byteLength - i));
-                  p.dc.send(chunk);
                   job.sent += chunk.length;
+                  await p.box.bytes(chunk);
                 }
               }
               if (alive()) tell(p, { t: "end", req });
@@ -964,38 +1662,41 @@
                 req,
                 why: "The sender's browser can't read this file anymore.",
               });
-              say(`Can't read ${file.name} anymore. Remove it and add it again.`);
+              say(`Can't read ${job.name} anymore. Remove it and add it again.`);
             }
           }
 
-          function draw(p) {
-            if (!p.label) return;
-            if (!p.row) {
-              p.row = el("li", null, el("span"), el("small"), el("i"));
-              $("peers").append(p.row);
-              $("people").hidden = false;
+          function draw() {
+            if (!guest) return;
+            if (!row) {
+              row = el("li", null, el("span"), el("small"), el("i"));
+              $("peers").replaceChildren(row);
             }
-            const [name, note, bar] = p.row.children;
-            const job = p.job;
-            name.textContent = p.label + (job ? " · " + job.file.name : "");
-            p.row.className = job ? "busy" : "";
+            const p = guest.peer;
+            const job = p?.job;
+            const [name, note, bar] = row.children;
+            name.textContent = job
+              ? job.name
+              : p
+                ? "Connected"
+                : "Gone, can come back while this is open";
+            row.className = job ? "busy" : "";
             bar.style.width = job ? percent(job.acked, job.file.size) + "%" : "0";
             if (job) {
               note.textContent = progress(job.acked, job.file.size, job.rate(job.acked));
             } else {
-              const bits = [p.open ? "connected" : "left"];
-              if (p.open && p.route) bits[0] += ", " + p.route;
-              if (p.done.size) bits.unshift(count(p.done.size, "file") + " sent");
+              const bits = [];
+              if (guest.saved.size) bits.push(count(guest.saved.size, "file") + " sent");
+              if (p?.route) bits.push(p.route);
               note.textContent = bits.join(" · ");
             }
           }
 
           setInterval(() => {
-            const busy = [...peers.values()].filter((p) => p.job);
-            busy.forEach(draw);
-            stayAwake(busy.length > 0);
-            const [p] = busy;
-            setTitle(p && percent(p.job.acked, p.job.file.size));
+            const job = guest?.peer?.job;
+            if (job) draw();
+            stayAwake(!!job);
+            setTitle(job && percent(job.acked, job.file.size));
           }, 500);
 
           function fromInput(input) {
@@ -1042,6 +1743,14 @@
             add(out);
           }
 
+          for (const key of ["strip", "rename"]) {
+            $(key).checked = prefs[key];
+            $(key).addEventListener("change", () => {
+              prefs[key] = $(key).checked;
+              savePrefs();
+              if (files.size) toast("Counts for files you add from now on");
+            });
+          }
           $("pick").addEventListener("click", () => $("files").click());
           $("pickDir").addEventListener("click", () => $("dir").click());
           $("files").addEventListener("change", () => fromInput($("files")));
@@ -1060,9 +1769,21 @@
 
           // without this the other side only notices after a few seconds
           addEventListener("pagehide", () => {
-            for (const p of peers.values()) if (p.open) tell(p, { t: "bye" });
+            for (const p of peers.values()) plain(p, { t: "bye" });
           });
 
+          $("code").addEventListener("change", () => {
+            const code = $("code").value.trim();
+            if (cleanCode(code) === link.code) return;
+            if (cleanCode(code).length >= 4) {
+              setCode(code);
+              return toast("Code changed");
+            }
+            $("code").value = link.shown;
+            toast("The code needs at least 4 characters.");
+          });
+          $("codeNew").addEventListener("click", () => setCode(randomCode()));
+          $("relink").addEventListener("click", relink);
           $("url").addEventListener("focus", () => $("url").select());
           $("copy").addEventListener("click", () => {
             navigator.clipboard.writeText($("url").value).then(
@@ -1176,6 +1897,8 @@
           }
         }
 
+        const USED = "This link was already used. Ask the sender for a new one.";
+
         async function startReceiving(secret) {
           const me = randomId();
           const files = new Map();
@@ -1189,37 +1912,55 @@
           let req = 0;
           let timers = [];
           let brokers = 0;
+          let box = null;
+          let hello = null;
+          let code = "";
+          let token = null;
+          let proof = null;
+          let inside = false; // let in by the sender
+          let linked = false; // connection is up
+          let left = null; // tries, after a wrong code
+          let stopped = false;
+          let inbox = Promise.resolve();
 
           $("own").hidden = false;
-          isBusy = () => !!active || queue.length > 0;
+          isBusy = () => inside && [...files.values()].some((f) => f.state !== "saved");
           say("Looking for the sender…", "info");
           sweepScratch();
 
           const setup = await derive(secret);
           const signal = openSignal(setup, me, onSignal, (up) => {
-            if (up > brokers && !pc) hello();
+            if (up > brokers && !pc) knock();
             brokers = up;
           });
           connect();
 
-          function hello() {
-            signal("host", { t: "hi", from: me, n: attempt });
+          function knock() {
+            signal.send("host", { t: "hi", from: me, n: attempt });
           }
 
           function later(fn, ms) {
             timers.push(setTimeout(fn, ms));
           }
 
-          function connect() {
+          function hangUp() {
             timers.forEach(clearTimeout);
             timers = [];
             if (dc) dc.onclose = null;
             pc?.close();
-            pc = dc = null;
+            pc = dc = box = hello = proof = null;
+            inside = linked = false;
+            inbox = Promise.resolve();
+            $("doors").replaceChildren();
+            $("enter").hidden = true;
+          }
+
+          function connect() {
+            hangUp();
             attempt++;
             const again = () => {
               if (pc) return;
-              hello();
+              knock();
               later(again, 4000);
             };
             again();
@@ -1234,15 +1975,15 @@
           }
 
           async function onSignal(msg) {
-            if (msg.n !== attempt || pc) return;
-            if (msg.t === "full")
-              return say("Too many people are on this link, waiting for a spot…");
+            if (stopped || msg.n !== attempt || pc) return;
+            if (msg.t === "taken") return stop(USED);
+            if (msg.t === "full") return say("Too many people are trying this link, waiting…");
             if (msg.t !== "offer") return;
             const mine = (pc = newConnection());
             mine.ondatachannel = (e) => {
               dc = e.channel;
               dc.binaryType = "arraybuffer";
-              dc.onmessage = (ev) => onData(ev.data);
+              dc.onmessage = (ev) => onData(mine, ev.data);
               dc.onclose = lost;
               if (dc.readyState === "open") opened();
               else dc.onopen = opened;
@@ -1261,52 +2002,153 @@
               await mine.setLocalDescription(await mine.createAnswer());
               await gathered(mine);
               if (mine !== pc) return;
-              signal("host", { t: "answer", from: me, n: msg.n, sdp: mine.localDescription.sdp });
+              signal.send("host", {
+                t: "answer",
+                from: me,
+                n: msg.n,
+                sdp: mine.localDescription.sdp,
+              });
             } catch {
               if (mine === pc) lost();
             }
           }
 
-          async function opened() {
-            const mine = pc;
+          function opened() {
             failed = 0;
-            say("Connected.", "info");
-            const route = await routeOf(mine);
-            if (mine === pc) say(`Connected, ${route}.`, "info");
+            linked = true;
           }
 
+          // over for good, no more retries
+          function stop(why) {
+            stopped = true;
+            hangUp();
+            signal.close();
+            queue.forEach((f) => (f.state = ""));
+            queue = [];
+            if (active) fail(active, "The connection is gone.");
+            for (const f of files.values()) draw(f);
+            say(why);
+          }
+
+          async function onHandshake(mine, msg) {
+            if (msg.t === "bye") return lost();
+            if (msg.t === "taken") return stop(USED);
+            if (box) return;
+            if (msg.t === "hello") {
+              hello = msg;
+              proof = null;
+              if (msg.mode === "resume") return token ? answer(mine, msg) : stop(USED);
+              if (code) return answer(mine, msg);
+              $("enter").hidden = false;
+              if (left == null) say("Found the sender.", "info");
+              else say(`Wrong code, ${left} ${left === 1 ? "try" : "tries"} left.`);
+              $("codeIn").focus();
+            } else if (msg.t === "wrong") {
+              code = "";
+              $("codeIn").value = "";
+              left = Number(msg.left) || 0;
+            } else if (msg.t === "locked") {
+              code = "";
+              $("enter").hidden = true;
+              say("Too many wrong codes, the link is locked. The sender has to set a new code.");
+              left = null;
+            } else if (msg.t === "ok" && proof) {
+              const { keys, commit, resume } = proof;
+              const reveal = unb64(msg.reveal);
+              if (!sameTag(msg.tag, keys.hostTag) || b64(await sha256(reveal)) !== commit) {
+                return stop("The other side doesn't know the code itself. Don't trust this link.");
+              }
+              const words = await keys.words(reveal);
+              if (mine !== pc) return;
+              left = null;
+              $("enter").hidden = true;
+              token ||= keys.token;
+              box = proof.box;
+              if (resume) return;
+              say("");
+              $("doors").replaceChildren(
+                wordBox(
+                  "The code is right. Your safety words:",
+                  words,
+                  "Read them to the sender, on a call for example. They have to see the same four " +
+                    "before letting you in.",
+                ),
+              );
+            }
+          }
           function lost() {
-            const wasOpen = failed === 0 && files.size;
-            failed++;
+            const wasUp = linked;
+            if (!wasUp) failed++;
             if (active) active.live = false;
             connect();
-            if (wasOpen) {
+            if (wasUp) {
               say(
                 "Lost the sender, reconnecting…" +
                   (active ? " The download picks up from here." : ""),
               );
             } else if (failed > 1) {
               say(
-                "Found the sender, but the two networks won't connect directly. Try another network or " +
-                  "set a TURN server under Network.",
+                "Found the sender, but the two networks won't connect directly. Try another network " +
+                  "or set a TURN server under Network.",
               );
             }
           }
 
-          function tell(msg) {
-            if (dc?.readyState === "open") dc.send(JSON.stringify(msg));
+          async function answer(mine, msg) {
+            const resume = msg.mode === "resume";
+            const prints = fingerprints(mine.remoteDescription, mine.localDescription);
+            const reply = { t: "join", to: msg.nonce, nonce: randomId(32), share: "" };
+            let shared = token;
+            if (!resume) {
+              const pake = await codeShare(
+                code,
+                await sha256(text.encode(setup.room + " " + prints)),
+              );
+              reply.share = pake.share;
+              shared = await pake.meet(msg.share);
+            }
+            const keys = await sessionKeys(secret, shared, transcript(prints, msg, reply));
+            const next = await sealed(
+              dc,
+              keys,
+              "guest",
+              "host",
+              (m) => mine === pc && onMessage(mine, m),
+              () => mine === pc && lost(),
+            );
+            if (mine !== pc || hello !== msg) return;
+            proof = { keys, box: next, commit: msg.commit, resume };
+            dc.send(JSON.stringify({ ...reply, tag: keys.guestTag }));
           }
 
-          function onData(data) {
-            if (typeof data !== "string") return onBytes(data);
-            let msg;
-            try {
-              msg = JSON.parse(data);
-            } catch {
+          function tell(msg) {
+            if (inside) box.tell(msg);
+          }
+
+          // one after the other, the first sealed message can arrive before the keys are ready
+          function onData(mine, data) {
+            inbox = inbox
+              .then(() => {
+                if (mine !== pc) return;
+                if (typeof data === "string") return onHandshake(mine, JSON.parse(data));
+                box?.take(data);
+              })
+              .catch(() => mine === pc && lost());
+          }
+
+          async function onMessage(mine, msg) {
+            if (msg instanceof Uint8Array) return onBytes(msg);
+            if (msg.t === "no") return stop("The sender didn't let you in.");
+            if (msg.t === "taken") return stop(USED);
+            if (msg.t === "in") {
+              inside = true;
+              $("doors").replaceChildren();
+              say("Connected.", "info");
+              const route = await routeOf(mine);
+              if (mine === pc) say(`Connected, ${route}.`, "info");
               return;
             }
             if (msg.t === "list") return onList(msg);
-            if (msg.t === "bye") return lost();
             if (!active || msg.req !== active.req) return;
             if (msg.t === "start") active.live = true;
             else if (msg.t === "end") finish(active);
@@ -1343,7 +2185,7 @@
           }
 
           async function next() {
-            if (active || !queue.length || dc?.readyState !== "open") return;
+            if (active || !queue.length || !inside) return;
             const f = (active = queue.shift());
             Object.assign(f, { got: 0, held: [], heldSize: 0, writing: Promise.resolve() });
             f.live = f.ended = false;
@@ -1514,6 +2356,16 @@
             else note.textContent = size(f.size) + (f.state ? " · " + f.state : "");
           }
 
+          $("enter").addEventListener("submit", (e) => {
+            e.preventDefault();
+            const typed = cleanCode($("codeIn").value);
+            if (!typed || !hello) return;
+            code = typed;
+            $("enter").hidden = true;
+            say("Checking the code…", "info");
+            const mine = pc;
+            answer(mine, hello).catch(() => mine === pc && lost());
+          });
           $("all").addEventListener("click", saveAll);
           setInterval(() => {
             stayAwake(!!active);
@@ -1765,14 +2617,21 @@
         $("turnUrl").value = prefs.url;
         $("turnUser").value = prefs.user;
         $("turnPass").value = prefs.pass;
+        $("hide").checked = prefs.hide;
         $("turn").addEventListener("submit", (e) => {
           e.preventDefault();
           const url = $("turnUrl").value.trim();
           if (url && !/^turns?:[^\s/]+$/.test(url))
             return toast("That should start with turn: or turns:");
-          prefs.url = url;
-          prefs.user = $("turnUser").value.trim();
-          prefs.pass = $("turnPass").value;
+          const next = { url, user: $("turnUser").value.trim(), pass: $("turnPass").value };
+          next.hide = $("hide").checked;
+          if (next.hide && !url) return toast("Hiding your IP needs a TURN server");
+          try {
+            if (url) new RTCPeerConnection({ iceServers: [turn(next)] }).close();
+          } catch {
+            return toast("That TURN server needs a valid address, username and password");
+          }
+          Object.assign(prefs, next);
           savePrefs();
           toast(url ? "Saved, used from the next connection on" : "Cleared");
         });
@@ -1784,7 +2643,7 @@
           say("This browser can't do direct connections here. The page needs WebRTC and https.");
         } else if (!secret) {
           startSending();
-        } else if (/^[\w-]{22}$/.test(secret)) {
+        } else if (/^[\w-]{43}$/.test(secret)) {
           startReceiving(unb64(secret));
         } else {
           say("That link is incomplete. Copy the whole thing, including the part after the #.");
