@@ -756,10 +756,19 @@
             $("url").value = url;
             $("native").hidden = !navigator.share;
             $("share").hidden = false;
-            drawQr($("qr"), url);
             $("state").textContent = "Connecting…";
-            if (location.protocol === "file:") {
-              say("This page was opened from your disk, so the link only works on this computer.");
+            // no point in a code for a phone that can't open the address
+            if (
+              location.protocol === "file:" ||
+              /^(localhost|127\.|\[::1\])/.test(location.hostname)
+            ) {
+              $("qr").toggleAttribute("hidden", true);
+              say(
+                "This page isn't online yet, so the link only works on this computer. Put it on a " +
+                  "website (GitHub Pages works) to get a link and QR code for other devices.",
+              );
+            } else {
+              drawQr($("qr"), url);
             }
             const setup = await derive(secret);
             signal = openSignal(setup, "host", onSignal, (up) => {

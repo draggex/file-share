@@ -34,7 +34,7 @@ The MQTT client and the QR encoder are written from scratch, both are in `index.
 ## Hosting
 
 Put `index.html` on anything with https, GitHub Pages is enough. Opened from disk the page works,
-but the link then points at your own disk.
+but the link then points at your own disk and there is no QR code.
 
 It uses the public test brokers from EMQX, HiveMQ and Mosquitto, and one of them being up is
 enough. They're free and come without guarantees, so for anything serious put your own broker in
