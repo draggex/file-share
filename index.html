@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src wss:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'sha256-oKRKN2yUulOaGZLJvQCntUfyqL0QKg6KuioL8GLl01I='; style-src 'sha256-IOQ+Vl5+Pkkjo4tR3wn+Kf1ZS3Wfeb8OtKoKImWsDDA='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -273,6 +273,16 @@
         font-style: normal;
         color: var(--mute);
       }
+      .list code {
+        font:
+          12px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          Consolas,
+          monospace;
+        color: var(--mute);
+        cursor: copy;
+      }
       .list small {
         color: var(--mute);
         font-size: 13px;
@@ -474,7 +484,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.1.0";
+        const DGX_VERSION = "1.2.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -493,6 +503,7 @@
         const SMALL = 64 * BLOCK; // below this a file is just kept in memory until it's done
         const MAX_DOORS = 5; // people who may be at the door at once
         const MAX_TRIES = 5; // wrong codes before the link locks
+        const LINGER = 60000; // from the last file received to wiping everything
 
         // one byte each, for the words both sides compare
         const WORDS = `
@@ -929,6 +940,117 @@
           };
         }
 
+        // web crypto only hashes things that fit in memory, so big files need their own sha-256
+        const ROUNDS = new Int32Array(64);
+        const START = new Int32Array(8);
+        for (let n = 2, i = 0; i < 64; n++) {
+          let prime = true;
+          for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+          if (!prime) continue;
+          // the constants are the first bits behind the point of square and cube roots of primes
+          if (i < 8) START[i] = ((Math.sqrt(n) % 1) * 2 ** 32) | 0;
+          ROUNDS[i++] = ((Math.cbrt(n) % 1) * 2 ** 32) | 0;
+        }
+
+        function hasher() {
+          const state = START.slice();
+          const w = new Int32Array(64);
+          const rest = new Uint8Array(128);
+          let held = 0;
+          let total = 0;
+
+          function mix(b, at) {
+            for (let i = 0; i < 16; i++, at += 4) {
+              w[i] = (b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3];
+            }
+            for (let i = 16; i < 64; i++) {
+              const x = w[i - 15];
+              const y = w[i - 2];
+              const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+              const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+              w[i] = (((w[i - 16] + s0) | 0) + ((w[i - 7] + s1) | 0)) | 0;
+            }
+            let a = state[0];
+            let c = state[1];
+            let d = state[2];
+            let e = state[3];
+            let f = state[4];
+            let g = state[5];
+            let h = state[6];
+            let k = state[7];
+            for (let i = 0; i < 64; i++) {
+              const s1 =
+                ((f >>> 6) | (f << 26)) ^ ((f >>> 11) | (f << 21)) ^ ((f >>> 25) | (f << 7));
+              const t1 = (((k + s1) | 0) + ((f & g) ^ (~f & h)) + ((ROUNDS[i] + w[i]) | 0)) | 0;
+              const s0 =
+                ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+              const t2 = (s0 + ((a & c) ^ (a & d) ^ (c & d))) | 0;
+              k = h;
+              h = g;
+              g = f;
+              f = (e + t1) | 0;
+              e = d;
+              d = c;
+              c = a;
+              a = (t1 + t2) | 0;
+            }
+            state[0] += a;
+            state[1] += c;
+            state[2] += d;
+            state[3] += e;
+            state[4] += f;
+            state[5] += g;
+            state[6] += h;
+            state[7] += k;
+          }
+
+          return {
+            add(b) {
+              total += b.length;
+              let at = 0;
+              if (held) {
+                at = Math.min(64 - held, b.length);
+                rest.set(b.subarray(0, at), held);
+                held += at;
+                if (held < 64) return;
+                mix(rest, 0);
+                held = 0;
+              }
+              for (; at + 64 <= b.length; at += 64) mix(b, at);
+              rest.set(b.subarray(at));
+              held = b.length - at;
+            },
+            hex() {
+              const end = held < 56 ? 64 : 128;
+              rest.fill(0, held, end);
+              rest[held] = 128;
+              new DataView(rest.buffer).setBigUint64(end - 8, BigInt(total) * 8n);
+              for (let at = 0; at < end; at += 64) mix(rest, at);
+              return [...state].map((v) => (v >>> 0).toString(16).padStart(8, "0")).join("");
+            },
+          };
+        }
+
+        async function hashFile(file) {
+          const hash = hasher();
+          for (let at = 0; at < file.size; at += BLOCK) {
+            hash.add(new Uint8Array(await file.slice(at, at + BLOCK).arrayBuffer()));
+          }
+          return hash.hex();
+        }
+
+        // short version to look at, click for the whole thing
+        function hashTag(hex) {
+          const tag = el("code", { text: hex.slice(0, 8), title: "SHA-256: " + hex });
+          tag.addEventListener("click", () => {
+            navigator.clipboard.writeText(hex).then(
+              () => toast("SHA-256 copied"),
+              () => toast("Couldn't copy to clipboard."),
+            );
+          });
+          return tag;
+        }
+
         // case, spaces and dashes don't count, phones like to add them
         function cleanCode(code) {
           return code
@@ -1225,6 +1347,8 @@
           let link = null;
           let guest = null; // the one person who was let in
           let row = null;
+          let ending = null;
+          let hashing = false;
           const aliases = new Map();
 
           $("send").hidden = false;
@@ -1265,17 +1389,62 @@
           function relink() {
             if (guest?.peer?.job && !confirm("Stop the running download and make a new link?"))
               return;
-            link.signal?.close();
-            const old = [...peers.values()];
-            peers = new Map();
-            guest = null;
-            row = null;
-            for (const p of old) drop(p);
-            $("peers").replaceChildren();
+            forget();
             share();
           }
 
+          // strings are up to the browser, but the keys can be overwritten right here
+          function forget() {
+            clearTimeout(ending);
+            ending = null;
+            link?.signal?.close();
+            link?.secret.fill(0);
+            guest?.token.fill(0);
+            const old = [...peers.values()];
+            peers = new Map();
+            link = guest = row = null;
+            for (const p of old) drop(p);
+            $("peers").replaceChildren();
+            $("url").value = $("code").value = "";
+            $("qr").replaceChildren();
+          }
+
+          // the receiver has everything. leaves a minute for second thoughts, then it's all gone
+          function checkDone() {
+            const all = files.size > 0 && [...files.keys()].every((id) => guest?.saved.has(id));
+            const idle = all && !guest.peer?.job;
+            if (!!idle === !!ending) return;
+            clearTimeout(ending);
+            ending = idle ? setTimeout(finishUp, LINGER) : null;
+            say(
+              idle
+                ? "Everything was received. In a minute the connection, the keys and this list are " +
+                    "wiped. Add a file to keep going."
+                : "",
+              "info",
+            );
+          }
+
+          async function finishUp() {
+            const mine = link;
+            const { peer, saved } = guest;
+            if (peer) {
+              tell(peer, { t: "done" });
+              await new Promise((go) => setTimeout(go, 500));
+              if (link !== mine) return;
+            }
+            forget();
+            for (const id of saved) files.delete(id);
+            aliases.clear();
+            changed();
+            // something was added at the very last moment, that gets a fresh link
+            if (files.size) return share();
+            $("share").hidden = $("guest").hidden = true;
+            say("Everything was received. The link, the keys and the file list are wiped.", "info");
+          }
+
           function drawState() {
+            if (!link) return;
             const n = link.tries;
             const bits = [];
             if (n >= MAX_TRIES)
@@ -1357,24 +1526,48 @@
             const bytes = [...files.values()].reduce((n, f) => n + f.file.size, 0);
             $("total").textContent = `${count(files.size, "file")}, ${size(bytes)}`;
             $("list").replaceChildren(
-              ...[...files].map(([id, f]) =>
-                el(
-                  "li",
-                  null,
-                  el(
-                    "span",
-                    { text: f.from.path, title: f.from.path },
-                    f.path === f.from.path ? null : el("em", { text: " → " + f.path }),
-                  ),
-                  el("small", { text: size(f.file.size) + (f.strip ? cleaned(f) : "") }),
-                  button("Remove", () => {
-                    files.delete(id);
-                    changed();
-                  }),
-                ),
+              ...[...files].map(
+                ([id, f]) =>
+                  (f.row = el(
+                    "li",
+                    null,
+                    el(
+                      "span",
+                      { text: f.from.path, title: f.from.path },
+                      f.path === f.from.path ? null : el("em", { text: " → " + f.path }),
+                    ),
+                    el("small", { text: size(f.file.size) + (f.strip ? cleaned(f) : "") }),
+                    f.hex ? hashTag(f.hex) : null,
+                    button("Remove", () => {
+                      files.delete(id);
+                      changed();
+                    }),
+                  )),
               ),
             );
             if (guest?.peer) sendList(guest.peer);
+            checkDone();
+            hashAll();
+          }
+
+          // one at a time in the background, the total goes along at the end of each file
+          function sumOf(f) {
+            f.sum ||= hashFile(f.file).then((hex) => (f.hex = hex));
+            return f.sum;
+          }
+
+          async function hashAll() {
+            if (hashing) return;
+            hashing = true;
+            for (let f; (f = [...files.values()].find((x) => !x.hex && !x.broken)); ) {
+              try {
+                await sumOf(f);
+                f.row?.children[1].after(hashTag(f.hex));
+              } catch {
+                f.broken = true;
+              }
+            }
+            hashing = false;
           }
 
           function cleaned(f) {
@@ -1591,6 +1784,7 @@
             if (peers.get(p.id) === p) peers.delete(p.id);
             if (guest?.peer === p) guest.peer = null;
             draw();
+            if (guest) checkDone();
           }
 
           function onRequest(p, msg) {
@@ -1610,6 +1804,7 @@
               p.wake();
             }
             draw();
+            checkDone();
           }
 
           async function stream(p, { req, id, from }) {
@@ -1652,7 +1847,8 @@
                   await p.box.bytes(chunk);
                 }
               }
-              if (alive()) tell(p, { t: "end", req });
+              const sum = await sumOf(entry);
+              if (alive()) tell(p, { t: "end", req, sum });
             } catch {
               // reading fails when the file was changed, moved or deleted after it was picked
               if (!alive()) return;
@@ -1770,6 +1966,7 @@
           // without this the other side only notices after a few seconds
           addEventListener("pagehide", () => {
             for (const p of peers.values()) plain(p, { t: "bye" });
+            forget();
           });
 
           $("code").addEventListener("change", () => {
@@ -1868,7 +2065,8 @@
         // browsers without a save dialog for big files still have a private scratch folder on disk
         async function scratchSink(name) {
           const root = await navigator.storage.getDirectory();
-          const temp = `dgx-${Date.now()}-${randomId()}`;
+          await scratchLock();
+          const temp = `dgx-${TAB}-${randomId()}`;
           const handle = await root.getFileHandle(temp, { create: true });
           const out = await diskSink(handle);
           return {
@@ -1876,6 +2074,8 @@
             async close() {
               await out.close();
               offer(await handle.getFile(), name);
+              // nobody tells when the browser is done copying it to the downloads
+              setTimeout(() => root.removeEntry(temp).catch(() => {}), 300000);
             },
             async abort() {
               await out.abort();
@@ -1884,13 +2084,27 @@
           };
         }
 
-        // can't tell when the browser is done copying a download, so old ones go a day later
+        // held for as long as this tab lives, so other tabs know its scratch files are in use
+        const TAB = randomId().replace(/-/g, "_");
+        let locked = null;
+        function scratchLock() {
+          locked ||= new Promise((ready) => {
+            navigator.locks.request("dgx-" + TAB, () => {
+              ready();
+              return new Promise(() => {});
+            });
+          });
+          return locked;
+        }
+
+        // what tabs that were closed or crashed left behind
         async function sweepScratch() {
           try {
             const root = await navigator.storage.getDirectory();
+            const tabs = (await navigator.locks.query()).held.map((l) => l.name);
             for await (const name of root.keys()) {
-              const m = name.match(/^dgx-(\d+)-/);
-              if (m && Date.now() - m[1] > 86400000) await root.removeEntry(name);
+              if (!name.startsWith("dgx-")) continue;
+              if (!tabs.some((t) => name.startsWith(t + "-"))) await root.removeEntry(name);
             }
           } catch {
             // no scratch folder here
@@ -2018,16 +2232,26 @@
             linked = true;
           }
 
+          function forget() {
+            secret.fill(0);
+            token?.fill(0);
+            token = null;
+            code = "";
+            $("codeIn").value = "";
+          }
+
           // over for good, no more retries
-          function stop(why) {
+          function stop(why, cls) {
             stopped = true;
             hangUp();
             signal.close();
+            forget();
             queue.forEach((f) => (f.state = ""));
             queue = [];
             if (active) fail(active, "The connection is gone.");
             for (const f of files.values()) draw(f);
-            say(why);
+            $("all").hidden = true;
+            say(why, cls);
           }
 
           async function onHandshake(mine, msg) {
@@ -2140,8 +2364,16 @@
             if (msg instanceof Uint8Array) return onBytes(msg);
             if (msg.t === "no") return stop("The sender didn't let you in.");
             if (msg.t === "taken") return stop(USED);
+            if (msg.t === "done") {
+              return stop(
+                "All files are saved. The connection is closed and the keys are wiped.",
+                "info",
+              );
+            }
             if (msg.t === "in") {
               inside = true;
+              // used up now, no reason to leave it in the address bar
+              history.replaceState(null, "", location.pathname + location.search);
               $("doors").replaceChildren();
               say("Connected.", "info");
               const route = await routeOf(mine);
@@ -2151,7 +2383,7 @@
             if (msg.t === "list") return onList(msg);
             if (!active || msg.req !== active.req) return;
             if (msg.t === "start") active.live = true;
-            else if (msg.t === "end") finish(active);
+            else if (msg.t === "end") finish(active, msg.sum);
             else if (msg.t === "fail") fail(active, String(msg.why).slice(0, 200));
           }
 
@@ -2189,6 +2421,7 @@
             const f = (active = queue.shift());
             Object.assign(f, { got: 0, held: [], heldSize: 0, writing: Promise.resolve() });
             f.live = f.ended = false;
+            f.hash = hasher();
             f.state = "busy";
             draw(f);
             try {
@@ -2204,6 +2437,7 @@
           function onBytes(data) {
             const f = active;
             if (!f?.live) return; // leftovers of something that was cancelled
+            f.hash.add(data);
             f.held.push(data);
             f.heldSize += data.byteLength;
             f.got += data.byteLength;
@@ -2224,10 +2458,12 @@
             f.writing.catch(() => fail(f, "Couldn't write to disk, it might be full."));
           }
 
-          async function finish(f) {
+          async function finish(f, sum) {
             f.live = false;
             f.ended = true;
             if (f.got !== f.size) return fail(f, "The file came through incomplete.");
+            const hex = f.hash.hex();
+            if (hex !== sum) return fail(f, "The checksum doesn't match, so it was thrown away.");
             flush(f);
             try {
               await f.writing;
@@ -2238,6 +2474,7 @@
             }
             tell({ t: "ack", req: f.req, got: f.size, done: true });
             f.state = "saved";
+            f.hex = hex;
             settle(f);
           }
 
@@ -2340,12 +2577,15 @@
                 null,
                 el("span", { text: path, title: path }),
                 el("small"),
+                el("code"),
                 go,
                 el("i"),
               );
             }
-            const [, note, go, bar] = f.row.children;
+            const [, note, tag, go, bar] = f.row.children;
             const busy = f.state === "busy";
+            if (f.hex && !tag.title) tag.replaceWith(hashTag(f.hex));
+            go.hidden = stopped;
             f.row.className = busy ? "busy" : "";
             bar.style.width = busy ? percent(f.got, f.size) + "%" : "0";
             go.textContent =
@@ -2356,6 +2596,10 @@
             else note.textContent = size(f.size) + (f.state ? " · " + f.state : "");
           }
 
+          addEventListener("pagehide", () => {
+            active?.sink?.abort().catch(() => {}); // half a file is no use to anyone
+            forget();
+          });
           $("enter").addEventListener("submit", (e) => {
             e.preventDefault();
             const typed = cleanCode($("codeIn").value);
@@ -2639,7 +2883,10 @@
         console.debug("v" + DGX_VERSION + "+" + BUILD);
 
         const secret = location.hash.slice(1);
-        if (!window.RTCPeerConnection || !crypto.subtle) {
+        if (self !== top) {
+          // a page around this one could trick you into clicking allow
+          say("Open this page in its own tab.");
+        } else if (!window.RTCPeerConnection || !crypto.subtle) {
           say("This browser can't do direct connections here. The page needs WebRTC and https.");
         } else if (!secret) {
           startSending();
@@ -2650,6 +2897,8 @@
           $("own").hidden = false;
         }
         addEventListener("hashchange", () => location.reload());
+        // back button to a page that already wiped itself
+        addEventListener("pageshow", (e) => e.persisted && location.reload());
       })();
     </script>
   </body>

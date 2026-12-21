@@ -1,7 +1,7 @@
 # File share
 
 Drop files, send the link and a code, and they stream straight from your browser to the other one.
-No upload, no account, no size limit. One HTML file, no build, no dependencies.
+No upload, no account, no size limit. One HTML file, no dependencies.
 
 ## What it does
 
@@ -11,6 +11,8 @@ No upload, no account, no size limit. One HTML file, no build, no dependencies.
 - Every link works for one person, once. You see four safety words and let them in yourself.
 - Location, camera, dates and other metadata are removed from JPEG, PNG, WebP, MP4 and MOV files,
   and files get random names. Both can be turned off.
+- Every file gets a SHA-256 checksum, checked on arrival and shown on both sides.
+- A minute after everything was received, the link, the keys and the list are wiped.
 - The other side picks what to save, or saves everything at once. In Chrome and Edge, folders keep
   their structure.
 - If the connection drops, it reconnects and the download continues where it stopped.
@@ -41,9 +43,46 @@ The receiver confirms what it has written, and the sender never runs more than 1
 dropped download just asks for the rest, starting at the last byte it got.
 
 The MQTT client, the QR encoder and the CPace part are written from scratch, all in `index.html`.
-CPace matches the X25519 test vectors in the draft. Nobody has audited this code.
+CPace matches the X25519 test vectors in the draft.
 
-## Who sees what
+## Security
+
+### What it protects against
+
+- **Someone who finds or guesses the link.** The secret in it is 256 bit, and without the code it
+  gets them nothing but your IP.
+- **Someone guessing the code.** 5 wrong tries lock the link until you set a new code, for everyone
+  and not just for the one who guessed. Codes can't be tried offline.
+- **Someone with the link and the code.** You still see their safety words and have to let them in.
+  Click **Deny** and the code changes.
+- **Brokers, STUN and TURN servers.** They can block or delay a transfer, but can't read or change
+  it.
+- **Someone in the middle.** The keys are tied to this one connection, and the safety words would
+  differ.
+- **Broken or changed files.** Everything is sealed with AES-256-GCM on the way, and the finished
+  file has to match the SHA-256 of what was sent. Click a checksum to copy it and compare.
+- **Code sneaking into the page.** The content security policy lists the hash of the one script and
+  the one stylesheet, so the browser won't run anything else. It also only allows connections to
+  the brokers, and the page refuses to run inside another page.
+- **Leftovers.** The link, the keys and the file list are wiped a minute after everything was
+  received, or when the tab closes. The secret leaves the receiver's address bar once they're in,
+  and files that had to be parked on disk are deleted.
+
+### What it doesn't protect against
+
+- **A changed page.** You trust whoever serves it. If someone takes over the GitHub account, they
+  can put up a different page. That's what the check below is for.
+- **The person you send to.** Once they have a file it's theirs.
+- **An infected computer or a bad browser extension.** Those see what you see.
+- **Skipping the words.** If you click Allow without comparing, the code is all that's left.
+- **Bad files.** The checksum says a file is what was sent, not that it's safe to open.
+- **Perfect wiping.** A page can overwrite its keys, but copies the browser made, swap files, the
+  browser history and the downloads themselves are out of reach.
+- **IP addresses.** See below.
+
+Nobody has audited this. For things that could get someone hurt, use something that was.
+
+### Who sees what
 
 - **The page's host** (GitHub, if it's on GitHub Pages) sees your IP when you open the page, but
   not the part of the link after the `#`.
@@ -57,6 +96,28 @@ CPace matches the X25519 test vectors in the draft. Nobody has audited this code
 There is no tracking and no analytics, but no web page can hide your IP from every server it talks
 to. If that matters, use a VPN.
 
+### Checking the page
+
+The page can't vouch for itself, so check it from outside. [SHA256SUMS](SHA256SUMS) has the hash of
+the current `index.html`, this shows what the site really serves:
+
+```sh
+curl -s https://draggex.github.io/file-share/ | sha256sum
+```
+
+Releases are signed by GitHub Actions and logged publicly (Sigstore). This proves that a downloaded
+`index.html` came from this repo:
+
+```sh
+gh attestation verify index.html --repo draggex/file-share
+```
+
+The safest way is to check a release once and host that file yourself.
+
+### Found a hole?
+
+Please don't open a public issue. Use **Report a vulnerability** under the repo's Security tab.
+
 ## Hosting
 
 Put `index.html` on anything with https, GitHub Pages is enough. Opened from disk the page works,
@@ -65,6 +126,9 @@ but the link then points at your own disk and there is no QR code.
 It uses the public test brokers from EMQX, HiveMQ and Mosquitto, and one of them being up is
 enough. They're free and come without guarantees, so for anything serious put your own broker in
 `BROKERS` at the top of the script. It needs MQTT over secure websockets.
+
+After any change to `index.html`, run `node seal.mjs`. It updates the hashes in the security policy,
+without that the browser refuses to run the page.
 
 ## Notes
 

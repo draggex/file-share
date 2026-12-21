@@ -1,0 +1,3 @@
+# the hashes only match with these line endings
+*.html text eol=lf
+SHA256SUMS text eol=lf
