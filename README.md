@@ -89,13 +89,15 @@ CPace matches the X25519 test vectors in the draft.
 - **A changed page.** You trust whoever serves it. If someone takes over the GitHub account, they
   can put up a different page. That's what the check below is for.
 - **The person you send to.** Once they have a file it's theirs.
-- **An infected computer or a bad browser extension.** Those see what you see.
+- **An infected computer or a bad browser extension.** Those see what you see, and get past
+  everything the page does.
 - **Being blocked.** Anyone with the link can lock it or crowd out others, and a broker can block or
   delay the handshake. They get no files that way. The page says when more than one person has the
   link open, **New link** gets rid of them.
 - **Skipping the words.** If you click through without comparing, the code is all that's left.
 - **Bad files.** The checksum says a file is what was sent, not that it's safe to open. The warning
-  goes by the file ending, a document can still be harmful.
+  goes by the file ending. Zips and normal documents don't get one, and what's inside can still be
+  harmful.
 - **Perfect wiping.** A page can overwrite its own copy of a key, but not what the browser copied,
   swapped to disk or put in its history. JavaScript can't promise that memory is clean. The
   downloads stay, too.
@@ -122,8 +124,9 @@ to. If the brokers and the page's host shouldn't see it either, use a VPN.
 
 ### Checking the page
 
-The page can't vouch for itself, so check it from outside. [SHA256SUMS](SHA256SUMS) has the hash of
-the current `index.html`, this shows what the site really serves:
+The page can't vouch for itself, and no browser compares it with this repo on its own, so you have
+to check it yourself. [SHA256SUMS](SHA256SUMS) has the hash of the current `index.html`, this shows
+what the site really serves:
 
 ```sh
 curl -s https://draggex.github.io/file-share/ | sha256sum

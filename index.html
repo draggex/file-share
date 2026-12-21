@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-gkW4h9SvJEp4FlNScHrjucHQBHnl3aOQCH5rlQhVV6s='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-XM51NwA+w4p3Gin3cqERVrsy2PsVM9+693pe6uwKxYI='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -448,7 +448,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.5.1";
+        const DGX_VERSION = "1.5.2";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -2240,9 +2240,12 @@
 
         // things that do something when you open them
         const RISKY = new RegExp(
-          "\\.(exe|msi|msix|appx|com|scr|pif|bat|cmd|ps1|vbs?|vbe|jse?|mjs|wsf|wsh|hta|cpl|msc|reg|" +
-            "inf|lnk|url|scf|library-ms|chm|jar|iso|img|vhdx?|dll|sys|xll|docm|xlsm|pptm|dmg|pkg|app|" +
-            "command|workflow|scpt|terminal|webloc|sh|bash|run|desktop|appimage|deb|rpm|apk|html?|svg)$",
+          "\\.(exe|msi|msix|msp|appx|com|scr|pif|bat|cmd|ps1|psm1|vbs?|vbe|jse?|mjs|wsf|wsh|wsc|sct|hta|" +
+            "cpl|msc|reg|inf|lnk|url|website|scf|library-ms|search-ms|settingcontent-ms|application|" +
+            "appref-ms|diagcab|rdp|jnlp|chm|jar|iso|img|vhdx?|wim|dll|sys|xll|xlam|xlsb|docm|dotm|xlsm|" +
+            "xltm|pptm|potm|ppam|one|dmg|pkg|mpkg|app|command|workflow|action|scpt|terminal|webloc|" +
+            "mobileconfig|ipa|sh|bash|zsh|run|desktop|appimage|deb|rpm|flatpakref|apk|xapk|apks|aab|" +
+            "pyw?|crx|xpi|html?|svg)$",
           "i",
         );
 
