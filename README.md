@@ -1,7 +1,8 @@
 # File share
 
 Drop files, send the link and a code, and they stream straight from your browser to the other one.
-No upload, no account, no size limit. One HTML file, no dependencies.
+Made for two devices on the same wifi. No upload, no account, no size limit. One HTML file, no
+dependencies.
 
 ## What it does
 
@@ -89,9 +90,9 @@ Nobody has audited this. For things that could get someone hurt, use something t
 - **The brokers** see the IP of both sides, and that they use the same room.
 - **The STUN server** (Cloudflare) sees the IP of both sides. It isn't used when you hide your IP.
 - **The other side** sees your IP, that's what a direct connection is. Someone who has the link but
-  not the code can see it too. With a relay and **Hide my IP** under **Network**, they only see the relay. That covers the side that turns it on.
-- **The relay**, if one is set up, sees the IP of both sides and how much is sent. It's asked for a
-  connection every time, but only used when a direct one doesn't work.
+  not the code can see it too. With a TURN server and **Hide my IP** under **Network**, they only
+  see the TURN server. That covers the side that turns it on.
+- **The TURN server**, if you set one, sees the IP of both sides and how much is sent.
 
 There is no tracking and no analytics, but no web page can hide your IP from every server it talks
 to. If that matters, use a VPN.
@@ -127,24 +128,6 @@ It uses the public test brokers from EMQX, HiveMQ and Mosquitto, and one of them
 enough. They're free and come without guarantees, so for anything serious put your own broker in
 `BROKERS` at the top of the script. It needs MQTT over secure websockets.
 
-### Relay
-
-Between two different networks a direct connection often isn't possible, mobile data is the usual
-case. Then a TURN server has to pass the data on. It's still sealed end to end, the relay can't read
-it. To set one up for everyone who uses your page:
-
-1. Make a free account at [Metered](https://dashboard.metered.ca/signup?tool=turnserver) and copy
-   the API key for the TURN server.
-2. Set `RELAY` at the top of the script to
-   `https://<name>.metered.live/api/v1/turn/credentials?apiKey=<key>`. The key is visible to
-   everyone who opens the page. The worst they can do is use up your free traffic.
-3. Run `node seal.mjs`.
-
-Any other url that answers with a list of `iceServers` works too. Without `RELAY`, people can still
-enter their own TURN server under **Network**.
-
-### Changes
-
 After any change to `index.html`, run `node seal.mjs`. It updates the hashes in the security policy,
 without that the browser refuses to run the page.
 
@@ -155,8 +138,10 @@ without that the browser refuses to run the page.
 - Metadata in other types stays, like HEIC photos, PDFs and Office files. The file list says which
   files were cleaned. Photos lose extras like HDR layers and motion clips, the picture itself isn't
   touched.
-- Some networks, mostly mobile carriers and offices, block direct connections. Those need a relay,
-  see below.
+- Both devices should be on the same wifi. Between two different networks it only works when both
+  allow direct connections, and mobile data usually doesn't. There is no relay built in on purpose,
+  so no server ever passes your files on. If you have your own TURN server, set it under
+  **Network**.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17, or newer.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first and take up space twice until the page is opened again a day or more later. Safari before
