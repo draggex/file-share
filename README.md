@@ -160,6 +160,10 @@ without that the browser refuses to run the page.
   action cams are blanked, and so are subtitles and chapters. Something written into the picture or
   its data stream stays. Photos lose extras like HDR layers and motion clips, the picture itself
   isn't touched. With **Keep** all of that stays.
+- The page doesn't compress anything, but an iPhone does it before the page gets the file: videos
+  picked from the photo library are compressed, and photos may be converted. For the original, save
+  it to the Files app and pick it from there. For photos, setting the format to **Current** under
+  **Options** in the picker works too.
 - Both devices have to be on the same network. Guest wifi and access points with client isolation
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
