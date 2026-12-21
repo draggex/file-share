@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-CRWOWCZ+VlmkU6B2BBRXOvErycR1HVqoZ5hC33lBPu8='; style-src 'sha256-IOQ+Vl5+Pkkjo4tR3wn+Kf1ZS3Wfeb8OtKoKImWsDDA='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-ALdkWulaJka6ZnsiiJCgmC4axhAZQZ/BBiK2MAXcp1E='; style-src 'sha256-H9YV0LZneZbOuLXqFehEHe+C6sFxI06nTW1hY7hkXCw='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -324,6 +324,10 @@
         flex-basis: 100%;
         cursor: pointer;
       }
+      .hide input {
+        margin: 0;
+        accent-color: var(--ink);
+      }
       details .btn {
         color: var(--ink);
       }
@@ -454,9 +458,16 @@
       <details>
         <summary>Network</summary>
         <p>
-          Files go straight from one browser to the other, so both should be on the same wifi.
-          Different networks often block that, unless you have your own TURN server to go through.
-          It only gets sealed data, but it does see both IPs. Saved in this browser only.
+          Files go straight from one browser to the other, so both should be on the same wifi. Your
+          public IP stays out of it then. If they can't find each other there, it tries over the
+          internet, and both sides see each other's public IP.
+        </p>
+        <label class="hide"
+          ><input id="local" type="checkbox" />Local network only, never try anything else</label
+        >
+        <p>
+          Your own TURN server can help between different networks. It only gets sealed data, but it
+          does see both IPs. All of this is saved in this browser only.
         </p>
         <form class="tools" id="turn" autocomplete="off">
           <input
@@ -483,7 +494,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.2.1";
+        const DGX_VERSION = "1.3.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -535,7 +546,15 @@
         const prefs = loadPrefs();
 
         function loadPrefs() {
-          const base = { url: "", user: "", pass: "", hide: false, strip: true, rename: true };
+          const base = {
+            url: "",
+            user: "",
+            pass: "",
+            hide: false,
+            local: false,
+            strip: true,
+            rename: true,
+          };
           try {
             return { ...base, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
           } catch {
@@ -1117,17 +1136,45 @@
           );
         }
 
-        function newConnection() {
-          // relay only means no stun and no address of ours in the handshake
-          if (prefs.hide) {
-            return new RTCPeerConnection({
-              iceServers: [turn(prefs)],
-              iceTransportPolicy: "relay",
-            });
+        // the first try stays inside the local network: no stun, so nobody looks up our public
+        // address and it isn't in the handshake either. only if that fails it goes wide
+        function newConnection(wide) {
+          const near = prefs.local || !(wide || prefs.hide);
+          let config = {};
+          if (!near && prefs.hide) {
+            // relay only means no stun and no address of ours in the handshake
+            config = { iceServers: [turn(prefs)], iceTransportPolicy: "relay" };
+          } else if (!near) {
+            config = { iceServers: [{ urls: STUN }, ...(prefs.url ? [turn(prefs)] : [])] };
           }
-          return new RTCPeerConnection({
-            iceServers: [{ urls: STUN }, ...(prefs.url ? [turn(prefs)] : [])],
-          });
+          const pc = new RTCPeerConnection(config);
+          pc.near = near;
+          return pc;
+        }
+
+        // browsers hide local addresses behind random .local names, only devices on the same
+        // network can look those up
+        function isLocal(address) {
+          return (
+            /^[\w-]+\.local$/i.test(address) ||
+            /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\./.test(address) ||
+            /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(address)
+          );
+        }
+
+        // used on what we send and on what comes in. a public address from the other side would
+        // make this browser knock there and give itself away
+        function trim(pc, sdp) {
+          if (!pc.near) return sdp;
+          return sdp
+            .split(/\r?\n/)
+            .filter((line) => {
+              if (!line.startsWith("a=candidate:")) return true;
+              const part = line.split(" ");
+              return part[7] === "host" && isLocal(part[4]);
+            })
+            .map((line) => (line.startsWith("c=") ? "c=IN IP4 0.0.0.0" : line))
+            .join("\r\n");
         }
 
         function turn({ url, user, pass }) {
@@ -1142,7 +1189,7 @@
               if (pc.iceGatheringState === "complete") done();
             });
             // a turn server answers last, so it gets a bit longer
-            setTimeout(done, prefs.url ? 6000 : 3000);
+            setTimeout(done, prefs.url && !pc.near ? 6000 : 3000);
           });
         }
 
@@ -1161,7 +1208,7 @@
               (id) => stats.get(id)?.candidateType,
             );
             if (kinds.includes("relay")) return "through a TURN server";
-            return kinds.every((k) => k === "host") ? "direct, same network" : "direct";
+            return pc.near || kinds.every((k) => k === "host") ? "direct, same network" : "direct";
           } catch {
             return "direct";
           }
@@ -1598,7 +1645,7 @@
             if (msg.t === "answer") {
               if (!p || p.n !== msg.n || p.pc.signalingState !== "have-local-offer") return;
               try {
-                await p.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+                await p.pc.setRemoteDescription({ type: "answer", sdp: trim(p.pc, msg.sdp) });
               } catch {
                 drop(p);
               }
@@ -1617,11 +1664,11 @@
             if (p && p !== guest?.peer) drop(p);
             if (!p && peers.size >= MAX_DOORS)
               return signal.send(msg.from, { t: "full", n: msg.n });
-            connect(msg.from, msg.n);
+            connect(msg.from, msg.n, msg.wide === true);
           }
 
-          async function connect(id, n) {
-            const pc = newConnection();
+          async function connect(id, n, wide) {
+            const pc = newConnection(wide);
             const dc = pc.createDataChannel("files");
             const p = { id, n, pc, dc, open: false, gone: false, job: null, wake: () => {} };
             peers.set(id, p);
@@ -1646,7 +1693,7 @@
               await pc.setLocalDescription(await pc.createOffer());
               await gathered(pc);
               if (p.gone) return;
-              p.offer = { t: "offer", n, sdp: pc.localDescription.sdp };
+              p.offer = { t: "offer", n, sdp: trim(pc, pc.localDescription.sdp) };
               link.signal.send(id, p.offer);
             } catch {
               drop(p);
@@ -2125,6 +2172,7 @@
           let req = 0;
           let timers = [];
           let brokers = 0;
+          let wide = false; // gave up on the local network
           let box = null;
           let hello = null;
           let code = "";
@@ -2149,7 +2197,7 @@
           connect();
 
           function knock() {
-            signal.send("host", { t: "hi", from: me, n: attempt });
+            signal.send("host", { t: "hi", from: me, n: attempt, wide });
           }
 
           function later(fn, ms) {
@@ -2192,7 +2240,7 @@
             if (msg.t === "taken") return stop(USED);
             if (msg.t === "full") return say("Too many people are trying this link, waiting…");
             if (msg.t !== "offer") return;
-            const mine = (pc = newConnection());
+            const mine = (pc = newConnection(wide));
             mine.ondatachannel = (e) => {
               dc = e.channel;
               dc.binaryType = "arraybuffer";
@@ -2209,9 +2257,12 @@
                 later(() => mine === pc && mine.connectionState === "disconnected" && lost(), 6000);
               }
             };
-            later(() => mine === pc && dc?.readyState !== "open" && lost(), 25000);
+            later(
+              () => mine === pc && dc?.readyState !== "open" && lost(),
+              mine.near ? 12000 : 25000,
+            );
             try {
-              await mine.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+              await mine.setRemoteDescription({ type: "offer", sdp: trim(mine, msg.sdp) });
               await mine.setLocalDescription(await mine.createAnswer());
               await gathered(mine);
               if (mine !== pc) return;
@@ -2219,7 +2270,7 @@
                 t: "answer",
                 from: me,
                 n: msg.n,
-                sdp: mine.localDescription.sdp,
+                sdp: trim(mine, mine.localDescription.sdp),
               });
             } catch {
               if (mine === pc) lost();
@@ -2300,12 +2351,20 @@
           }
           function lost() {
             const wasUp = linked;
+            const first = !wasUp && !wide && !prefs.local;
+            if (first) wide = true;
+            if (prefs.local) wide = false;
             if (active) active.live = false;
             connect();
             if (wasUp) {
               say(
                 "Lost the sender, reconnecting…" +
                   (active ? " The download picks up from here." : ""),
+              );
+            } else if (first) {
+              say(
+                "Can't find the sender on this network, trying the direct way over the internet…",
+                "info",
               );
             } else {
               say(
@@ -2859,6 +2918,14 @@
         $("turnUser").value = prefs.user;
         $("turnPass").value = prefs.pass;
         $("hide").checked = prefs.hide;
+        $("local").checked = prefs.local;
+        $("local").addEventListener("change", () => {
+          prefs.local = $("local").checked;
+          // a relay is outside, so it's one or the other
+          if (prefs.local) prefs.hide = $("hide").checked = false;
+          savePrefs();
+          toast(prefs.local ? "Local network only, from the next connection on" : "Off");
+        });
         $("turn").addEventListener("submit", (e) => {
           e.preventDefault();
           const url = $("turnUrl").value.trim();
@@ -2872,6 +2939,7 @@
           } catch {
             return toast("That TURN server needs a valid address, username and password");
           }
+          if (next.hide) next.local = $("local").checked = false;
           Object.assign(prefs, next);
           savePrefs();
           toast(url ? "Saved, used from the next connection on" : "Cleared");

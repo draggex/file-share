@@ -51,7 +51,7 @@ CPace matches the X25519 test vectors in the draft.
 ### What it protects against
 
 - **Someone who finds or guesses the link.** The secret in it is 256 bit, and without the code it
-  gets them nothing but your IP.
+  gets them nothing but your IP. With **Local network only** they don't get that either.
 - **Someone guessing the code.** 5 wrong tries lock the link until you set a new code, for everyone
   and not just for the one who guessed. Codes can't be tried offline.
 - **Someone with the link and the code.** You still see their safety words and have to let them in.
@@ -87,15 +87,24 @@ Nobody has audited this. For things that could get someone hurt, use something t
 
 - **The page's host** (GitHub, if it's on GitHub Pages) sees your IP when you open the page, but
   not the part of the link after the `#`.
-- **The brokers** see the IP of both sides, and that they use the same room.
-- **The STUN server** (Cloudflare) sees the IP of both sides. It isn't used when you hide your IP.
-- **The other side** sees your IP, that's what a direct connection is. Someone who has the link but
-  not the code can see it too. With a TURN server and **Hide my IP** under **Network**, they only
-  see the TURN server. That covers the side that turns it on.
-- **The TURN server**, if you set one, sees the IP of both sides and how much is sent.
+- **The brokers** see the public IP of both sides, and that they use the same room. Always, also with
+  **Local network only**: the two browsers have to find each other somehow.
+- **The other side, on the same wifi** doesn't get your public IP from this page. The first try
+  only exchanges local addresses, and browsers hide those behind random `.local` names. With IPv6,
+  devices on the same network can see each other's address anyway.
+- **The other side, on another network** sees your public IP, that's what a direct connection is.
+  This only happens when the local try failed. Someone who has the link but not the code can cause
+  that, too. **Local network only** prevents it.
+- **The STUN server** (Cloudflare) sees the IP of both sides, but only when the local try failed.
+- **Your own TURN server**, if you set one, sees the IP of both sides and how much is sent. With
+  **Hide my IP** the other side only sees the TURN server. That covers the side that turns it on.
+
+**Local network only** under **Network** stops everything after the first try. No STUN, no TURN, and
+public addresses from the other side are ignored, so a crafted link can't make your browser connect
+to a server outside. Each side sets it for itself.
 
 There is no tracking and no analytics, but no web page can hide your IP from every server it talks
-to. If that matters, use a VPN.
+to. If the brokers and the page's host shouldn't see it either, use a VPN.
 
 ### Checking the page
 
