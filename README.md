@@ -14,12 +14,13 @@ no size limit. One HTML file, no dependencies.
   are removed from JPEG, PNG, WebP, MP4 and MOV files, or set it to **Keep** and every file goes out
   byte for byte as it is.
 - Files get random names, that can be turned off.
-- Files that can run code are marked and need a second click.
+- Files that can run code are marked and need a second click, and hidden file names are changed to
+  visible ones.
 - Every file gets a SHA-256 checksum, checked on arrival and shown on both sides.
-- A minute after everything was received, the link stops working and the page drops the keys and the
-  list.
-- The other side picks what to save, or saves everything at once. In Chrome and Edge, folders keep
-  their structure.
+- A minute after everything was received, the link stops working and both pages drop the keys. The
+  sender's file list is emptied, too.
+- The other side picks what to save, or saves everything at once. In Chrome and Edge on a computer,
+  folders keep their structure.
 - If the connection drops, it reconnects and the download continues where it stopped.
 - Big files are written to disk as they arrive instead of filling up memory, in browsers that allow
   it.
@@ -69,20 +70,21 @@ CPace matches the X25519 test vectors in the draft.
 - **A fake sender.** Someone on your network who has the link can pose as the sender. Every code you
   type is good for one guess on their side, after 10 the page gives up. They can't show the right
   safety words.
-- **The brokers.** They can block or delay a transfer, but can't read or change it.
+- **The brokers.** They can block or delay the handshake, but can't read or change it. The transfer
+  itself doesn't go through them.
 - **Someone in the middle.** The keys are tied to this one connection, and the safety words would
   differ.
 - **Broken or changed files.** Everything is sealed with AES-256-GCM on the way, and the finished
   file has to match the SHA-256 of what was sent. Click a checksum to copy it and compare.
 - **Code sneaking into the page.** The content security policy lists the hash of the one script and
-  the one stylesheet, so the browser won't run anything else. Apart from WebRTC, which these
-  policies don't cover, it only allows connections to the brokers. GitHub Pages can't send the
-  header that forbids framing (`frame-ancestors`), so a script checks for it instead: inside another
-  page, no buttons show up. That's best effort, not enforced by the browser.
-- **Leftovers.** The page drops the link, the keys and the file list a minute after everything was
-  received, or when the tab closes. That's cleaning up, not a guarantee, see below. The secret
-  leaves the receiver's address bar once they're in, and files that had to be parked on disk are
-  deleted.
+  the one stylesheet, so the browser won't run anything else. It only allows connections to the
+  brokers, but it doesn't limit WebRTC. GitHub Pages can't send the header that forbids framing
+  (`frame-ancestors`), so a script checks for it instead: inside another page, no buttons show up.
+  That's best effort, not enforced by the browser.
+- **Leftovers.** Both pages drop the link and the keys a minute after everything was received, or
+  when the tab closes. The sender's file list goes too, the receiver still sees the names until the
+  tab closes. That's cleaning up, not a guarantee, see below. The secret leaves the receiver's
+  address bar once they're in, and files that had to be parked on disk are deleted (see Notes).
 
 ### What it doesn't protect against
 
@@ -113,20 +115,22 @@ Nobody has audited this. For things that could get someone hurt, use something t
   public, so others connected to them may see the room name and the timing as well, but not the IPs.
   The two browsers have to find each other somehow.
 - **The other side** doesn't get your public IP from this page. Only local addresses are exchanged,
-  and browsers hide those behind random `.local` names (mDNS). With IPv6, devices on the same
-  network can see each other's address anyway.
+  and browsers normally hide those behind random `.local` names (mDNS). With IPv6, devices on the
+  same network can see each other's address anyway.
 
 The page uses no STUN or TURN server. Public addresses from the other side are ignored too, so a
-crafted link can't make your browser connect to a server outside. Files never leave your network.
+crafted link can't make your browser connect to a server outside. Files go straight from one device
+to the other, over the local network.
 
 There is no tracking and no analytics, but no web page can hide your IP from every server it talks
-to. If the brokers and the page's host shouldn't see it either, use a VPN.
+to. If the brokers and the page's host shouldn't see it either, use a VPN that still allows local
+connections.
 
 ### Checking the page
 
 The page can't vouch for itself, and no browser compares it with this repo on its own, so you have
 to check it yourself. [SHA256SUMS](SHA256SUMS) has the hash of the current `index.html`, this shows
-what the site really serves:
+what the site really serves (on Windows, run it in Git Bash):
 
 ```sh
 curl -s https://draggex.github.io/file-share/ | sha256sum
@@ -154,19 +158,22 @@ It uses the public test brokers from EMQX, HiveMQ and Mosquitto, and one of them
 They're free and come without guarantees, so for anything serious put your own broker in `BROKERS`
 at the top of the script. It needs MQTT over secure websockets.
 
-After any change to `index.html`, run `node seal.mjs`. It updates the hashes in the security policy,
-without that the browser refuses to run the page.
+After any change to `index.html`, run `node seal.mjs`. It needs Node 20.11 or newer and updates the
+hashes and the allowed brokers in the security policy. Without that the browser refuses to run the
+page.
 
 ## Notes
 
 - Send the code separately from the link. Both in one message is only as safe as that message.
-- Reloading the receiving page counts as a new person, so it needs a new link.
-- Metadata in other types stays, like HEIC photos, PDFs and Office files. The file list says which
-  files were cleaned. In videos only the picture and the sound stay. GPS tracks from drones and
-  action cams are blanked, and so are subtitles and chapters. In photos only the blocks needed to
-  show them stay, so content credentials (C2PA) go as well. Something written into the picture or
-  its data stream stays. Photos lose extras like HDR layers and motion clips, the picture itself
-  isn't touched. With **Keep** all of that stays.
+- Once the receiver was let in, reloading their page counts as a new person, so that needs a new
+  link. Before that they just type the code again.
+- Metadata in other types stays, like HEIC photos, PDFs and Office files. So does everything in
+  photos and videos that the page can't take apart safely. The file list says for each file whether
+  metadata was removed or kept. In videos only the picture and the sound stay. GPS tracks from
+  drones and action cams are blanked, and so are subtitles and chapters. In photos only the blocks
+  needed to show them stay, so content credentials (C2PA) go as well. Something written into the
+  picture or its data stream stays. Photos lose extras like HDR layers and motion clips, the picture
+  itself isn't touched. With **Keep** all of that stays.
 - The page doesn't compress anything, but an iPhone does it before the page gets the file: videos
   picked from the photo library are compressed, and photos may be converted. For the original, save
   it to the Files app and pick it from there. For photos, setting the format to **Current** under
@@ -175,10 +182,10 @@ without that the browser refuses to run the page.
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
 - Up to 10,000 files at once. The list shows 500 and has a button for more.
-- Needs Chrome or Edge 133, Firefox 130 or Safari 17, or newer.
+- Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
-  first and take up space twice until the page is opened again a day or more later. Safari before 26
-  keeps them in memory instead.
+  first. The copy is deleted five minutes after the file was saved, or the next time the page is
+  opened if the tab was closed before that. Safari before 26 keeps them in memory instead.
 - The only things saved in your browser are the two settings, in `localStorage` under
   `dgx:share:v1`.
 
