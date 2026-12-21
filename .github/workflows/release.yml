@@ -1,4 +1,4 @@
-# push a tag like v1.2.0 to publish a signed release
+# a new tag or release like v1.2.0 gets the signed files attached
 name: release
 on:
   push:
@@ -25,4 +25,8 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: index.html
-      - run: gh release create "$GITHUB_REF_NAME" index.html SHA256SUMS --title "$GITHUB_REF_NAME" --notes "Check it with \`gh attestation verify index.html --repo $GITHUB_REPOSITORY\`"
+      # the release is there already when the tag was made on the website
+      - run: |
+          gh release view "$GITHUB_REF_NAME" ||
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Check it with \`gh attestation verify index.html --repo $GITHUB_REPOSITORY\`"
+          gh release upload "$GITHUB_REF_NAME" index.html SHA256SUMS --clobber
