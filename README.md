@@ -9,9 +9,12 @@ no size limit. One HTML file, no dependencies.
 - Files, multiple files or whole folders, by drag and drop, picker or paste.
 - The link comes with a QR code, for getting things onto a phone.
 - You pick a code, or take the random one. The other side needs both the link and the code.
-- Every link works for one person, once. You see four safety words and let them in yourself.
-- Location, camera, dates and other metadata are removed from JPEG, PNG, WebP, MP4 and MOV files,
-  with some limits (see Notes), and files get random names. Both can be turned off.
+- Every link works for one person, once. Both sides see four safety words, compare them and confirm.
+- Photos and videos are never compressed or re-encoded. Location, camera, dates and other metadata
+  are removed from JPEG, PNG, WebP, MP4 and MOV files, or set it to **Keep** and every file goes out
+  byte for byte as it is.
+- Files get random names, that can be turned off.
+- Files that can run code are marked and need a second click.
 - Every file gets a SHA-256 checksum, checked on arrival and shown on both sides.
 - A minute after everything was received, the link stops working and the page drops the keys and the
   list.
@@ -39,7 +42,8 @@ The sender's tab has to stay open. Closing it ends the link for good.
    gives new AES-256-GCM keys for each direction. File names, files and all messages are sealed with
    them, inside the encryption WebRTC already does.
 5. Both sides show four words made from those keys. If someone sat in the middle, the words would
-   differ. Nothing about the files is sent before the sender clicks **Allow**.
+   differ. Nothing about the files is sent before the sender clicks **Allow**, and the receiver
+   doesn't get to see or save anything before clicking **They match**.
 6. After that the link is used up. Only the browser that was let in can reconnect, with a key it got
    in step 4.
 
@@ -57,9 +61,12 @@ CPace matches the X25519 test vectors in the draft.
   doesn't get them your files. Your public IP isn't sent to the other side.
 - **Someone guessing the code at the sender.** The sender's tab counts wrong codes, 5 lock the link
   until you set a new one. Reloading the receiving page doesn't reset that. It's a counter in a tab
-  and not a server, and it doesn't cover someone who poses as the sender, see below.
+  and not on a server.
 - **Someone with the link and the code.** You still see their safety words and have to let them in.
   Click **Deny** and the code changes.
+- **A fake sender.** Someone on your network who has the link can pose as the sender. Every code you
+  type is good for one guess on their side, after 10 the page gives up. They can't show the right
+  safety words.
 - **The brokers.** They can block or delay a transfer, but can't read or change it.
 - **Someone in the middle.** The keys are tied to this one connection, and the safety words would
   differ.
@@ -80,14 +87,12 @@ CPace matches the X25519 test vectors in the draft.
   can put up a different page. That's what the check below is for.
 - **The person you send to.** Once they have a file it's theirs.
 - **An infected computer or a bad browser extension.** Those see what you see.
-- **A fake sender.** Someone on your network who has the link can pose as the sender. Tries on that
-  side aren't limited yet, so they could work out a short code after you typed it. If files show up
-  before you compared the safety words, don't save them, and pick a longer code if the link may have
-  leaked.
-- **Being blocked.** Anyone with the link can lock it or keep others out, and a broker can block or
-  delay the handshake. They get no files that way.
-- **Skipping the words.** If you click Allow without comparing, the code is all that's left.
-- **Bad files.** The checksum says a file is what was sent, not that it's safe to open.
+- **Being blocked.** Anyone with the link can lock it or crowd out others, and a broker can block or
+  delay the handshake. They get no files that way. The page says when more than one person has the
+  link open, **New link** gets rid of them.
+- **Skipping the words.** If you click through without comparing, the code is all that's left.
+- **Bad files.** The checksum says a file is what was sent, not that it's safe to open. The warning
+  goes by the file ending, a document can still be harmful.
 - **Perfect wiping.** A page can overwrite its own copy of a key, but not what the browser copied,
   swapped to disk or put in its history. JavaScript can't promise that memory is clean. The
   downloads stay, too.
@@ -151,9 +156,10 @@ without that the browser refuses to run the page.
 - Send the code separately from the link. Both in one message is only as safe as that message.
 - Reloading the receiving page counts as a new person, so it needs a new link.
 - Metadata in other types stays, like HEIC photos, PDFs and Office files. The file list says which
-  files were cleaned. In videos, only the usual metadata fields are cleared: drones and action cams
-  can keep GPS in a track of its own, and that stays. Photos lose extras like HDR layers and motion
-  clips, the picture itself isn't touched.
+  files were cleaned. In videos only the picture and the sound stay. GPS tracks from drones and
+  action cams are blanked, and so are subtitles and chapters. Something written into the picture or
+  its data stream stays. Photos lose extras like HDR layers and motion clips, the picture itself
+  isn't touched. With **Keep** all of that stays.
 - Both devices have to be on the same network. Guest wifi and access points with client isolation
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
@@ -161,7 +167,7 @@ without that the browser refuses to run the page.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first and take up space twice until the page is opened again a day or more later. Safari before 26
   keeps them in memory instead.
-- The only things saved in your browser are the two checkboxes, in `localStorage` under
+- The only things saved in your browser are the two settings, in `localStorage` under
   `dgx:share:v1`.
 
 ## License

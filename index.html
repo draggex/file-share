@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-X0yXiE2EaOu/rawGip3fey4VD8+lx387SwVaprw/85o='; style-src 'sha256-Fo2BAOHgQEJtb8vS9XP/lrxwXrHcHaODxM5v6/yU2nY='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-P2A7bMsDPZoXAcrKmIPUZC1NizZPjZO/uV7AJbrlvgM='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -143,13 +143,18 @@
         margin-top: 14px;
         font-size: 13px;
       }
+      .opts span[role] {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+      }
       .opts label {
         display: inline-flex;
         align-items: center;
         gap: 6px;
         cursor: pointer;
       }
-      .tools input[type="checkbox"] {
+      .tools input:is([type="checkbox"], [type="radio"]) {
         flex: none;
         min-height: 0;
         margin: 0;
@@ -358,7 +363,11 @@
             <button class="btn" id="pickDir" type="button">Choose folder</button>
           </div>
           <div class="tools opts">
-            <label><input id="strip" type="checkbox" />Remove photo and video metadata</label>
+            <span role="radiogroup" aria-labelledby="metaName">
+              <span id="metaName">Photo and video metadata:</span>
+              <label><input name="meta" id="strip" type="radio" />Remove</label>
+              <label><input name="meta" id="keep" type="radio" />Keep</label>
+            </span>
             <label><input id="rename" type="checkbox" />Random file names</label>
           </div>
           <input id="files" type="file" multiple hidden />
@@ -387,6 +396,7 @@
                 spellcheck="false"
               />
               <button class="btn" id="codeNew" type="button">New code</button>
+              <button class="btn" id="fresh" type="button">New link</button>
             </div>
             <p class="sum" id="state" role="status"></p>
           </div>
@@ -402,6 +412,7 @@
           <span>This link is used up, nobody else can open it.</span>
           <button class="btn" id="relink" type="button">New link</button>
         </div>
+        <p class="sum" id="said"></p>
         <ul class="list" id="peers"></ul>
       </section>
 
@@ -437,7 +448,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.4.0";
+        const DGX_VERSION = "1.5.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -455,6 +466,8 @@
         const SMALL = 64 * BLOCK; // below this a file is just kept in memory until it's done
         const MAX_DOORS = 5; // people who may be at the door at once
         const MAX_TRIES = 5; // wrong codes before the link locks
+        const MAX_TYPED = 10; // codes the receiver may type in before the page gives up
+        const MAX_FILES = 10000; // in one list
         const LINGER = 60000; // from the last file received to wiping everything
 
         // one byte each, for the words both sides compare
@@ -1076,8 +1089,9 @@
         function isLocal(address) {
           return (
             /^[\w-]+\.local$/i.test(address) ||
-            /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\./.test(address) ||
-            /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(address)
+            (/^(\d{1,3}\.){3}\d{1,3}$/.test(address) &&
+              /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\./.test(address)) ||
+            /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]*$/i.test(address)
           );
         }
 
@@ -1227,49 +1241,183 @@
           return [head, ...parts];
         }
 
-        // mp4 and mov. nothing may move in here, so it's blanked instead of cut out
+        // mp4 and mov. nothing may move in here, so it's blanked instead of cut out. only picture and
+        // sound stay, cameras like to put the route into a track of its own or between the frames
         async function cleanVideo(file) {
-          const out = [];
-          let found = false;
-          for (let i = 0; i < file.size; ) {
-            const head = new Uint8Array(await file.slice(i, i + 16).arrayBuffer());
+          const boxes = [];
+          let movie = null;
+          let split = false; // made of fragments, those keep their own tables
+          for (let at = 0; at < file.size; ) {
+            const head = new Uint8Array(await file.slice(at, at + 16).arrayBuffer());
             if (head.length < 8) return null;
             const type = tagAt(head, 4);
             let len = viewOf(head).getUint32(0);
+            const skip = len === 1 ? 16 : 8;
             if (len === 1) len = Number(viewOf(head).getBigUint64(8));
-            if (len === 0) len = file.size - i;
-            if (len < 8 || i + len > file.size) return null;
-            if (["moov", "udta", "meta", "uuid"].includes(type)) {
-              if (len > 200 * BLOCK) return null;
-              const box = new Uint8Array(await file.slice(i, i + len).arrayBuffer());
-              blankBoxes(box, 0, box.length);
-              out.push(box);
-              found ||= type === "moov";
-            } else {
-              out.push(file.slice(i, i + len));
+            if (len === 0) len = file.size - at;
+            if (len < skip || at + len > file.size) return null;
+            if (type === "moov") {
+              if (movie || len > 200 * BLOCK) return null;
+              movie = new Uint8Array(await file.slice(at, at + len).arrayBuffer());
             }
-            i += len;
+            split ||= type === "moof";
+            boxes.push({ type, at, len, skip });
+            at += len;
           }
-          return found ? new Blob(out) : null;
+          if (!movie) return null;
+          const { used, dropped } = cleanMovie(movie);
+          if (split ? dropped : !used.length) return null;
+
+          const out = [];
+          for (const { type, at, len, skip } of boxes) {
+            if (type === "moov") {
+              out.push(movie);
+            } else if (type === "mdat" && !split) {
+              let done = at + skip;
+              out.push(file.slice(at, done));
+              for (const [from, to] of used) {
+                const start = Math.max(from, done);
+                const end = Math.min(to, at + len);
+                if (start >= end) continue;
+                out.push(...zeros(start - done), file.slice(start, end));
+                done = end;
+              }
+              out.push(...zeros(at + len - done));
+            } else if (
+              ["ftyp", "styp", "mdat", "moof", "mfra", "sidx", "pdin", "wide"].includes(type)
+            ) {
+              out.push(file.slice(at, at + len));
+            } else {
+              out.push(file.slice(at, at + 4), "free", file.slice(at + 8, at + skip));
+              out.push(...zeros(len - skip));
+            }
+          }
+          return new Blob(out);
         }
 
-        function blankBoxes(b, from, to) {
-          const view = viewOf(b);
-          for (let i = from; i + 8 <= to; ) {
-            const type = tagAt(b, i + 4);
-            const len = view.getUint32(i) || to - i;
-            if (len < 8 || i + len > to) throw new Error("odd box size");
-            if (["udta", "meta", "uuid"].includes(type)) {
-              b.set(text.encode("free"), i + 4);
-              b.fill(0, i + 8, i + len);
-            } else if (["moov", "trak", "mdia"].includes(type)) {
-              blankBoxes(b, i + 8, i + len);
-            } else if (["mvhd", "tkhd", "mdhd"].includes(type)) {
-              // when it was recorded
-              b.fill(0, i + 12, i + (b[i + 8] === 1 ? 28 : 20));
-            }
-            i += len;
+        function zeros(n) {
+          const out = [];
+          for (; n > 0; n -= BLOCK) out.push(new Uint8Array(Math.min(n, BLOCK)));
+          return out;
+        }
+
+        function boxesIn(b, from, to) {
+          const out = [];
+          for (let at = from; at + 8 <= to; ) {
+            const len = viewOf(b).getUint32(at) || to - at;
+            if (len < 8 || at + len > to) throw new Error("odd box size");
+            out.push({ type: tagAt(b, at + 4), at, end: at + len });
+            at += len;
           }
+          return out;
+        }
+
+        // cleans the moov box in place and tells which parts of the file are picture or sound
+        function cleanMovie(b) {
+          const inside = (box, type) => {
+            const found = box && boxesIn(b, box.at + 8, box.end).find((x) => x.type === type);
+            if (!found) throw new Error("no " + type);
+            return found;
+          };
+          const blank = ({ at, end }) => {
+            b.set(text.encode("free"), at + 4);
+            b.fill(0, at + 8, end);
+          };
+          // when it was recorded
+          const undate = ({ at }) => b.fill(0, at + 12, at + (b[at + 8] === 1 ? 28 : 20));
+
+          const starts = [];
+          const pieces = [];
+          let dropped = false;
+          for (const box of boxesIn(b, 8, b.length)) {
+            if (box.type === "mvhd") undate(box);
+            else if (box.type === "cmov") throw new Error("packed");
+            else if (box.type === "trak") {
+              const media = inside(box, "mdia");
+              const kind = tagAt(b, inside(media, "hdlr").at + 16);
+              const table = inside(inside(media, "minf"), "stbl");
+              const chunks = chunksOf(b, (type) => inside(table, type), kind === "soun");
+              for (const [start] of chunks) starts.push(start);
+              if (kind !== "vide" && kind !== "soun") {
+                dropped = true;
+                blank(box);
+                continue;
+              }
+              for (const chunk of chunks) pieces.push(chunk);
+              cleanTrack(box, media, kind, inside(table, "stsd"));
+            } else if (box.type !== "mvex" && box.type !== "iods") blank(box);
+          }
+
+          function cleanTrack(track, media, kind, looks) {
+            for (const box of boxesIn(b, track.at + 8, track.end)) {
+              if (box.type === "tkhd") undate(box);
+              else if (box.type === "tref") {
+                // pointers to tracks that are gone now
+                for (const ref of boxesIn(b, box.at + 8, box.end))
+                  if (["tmcd", "chap", "cdsc", "subt", "sync"].includes(ref.type)) blank(ref);
+              } else if (!["edts", "mdia", "tapt", "load"].includes(box.type)) blank(box);
+            }
+            const parts = boxesIn(b, media.at + 8, media.end);
+            const deeper = boxesIn(b, inside(media, "minf").at + 8, inside(media, "minf").end);
+            for (const box of [...parts, ...deeper]) {
+              if (box.type === "mdhd") undate(box);
+              // both have room for a name, often the camera's
+              else if (box.type === "hdlr") b.fill(0, box.at + 32, box.end);
+              else if (["udta", "meta", "uuid"].includes(box.type)) blank(box);
+            }
+            if (kind !== "vide") return;
+            for (const entry of boxesIn(b, looks.at + 16, looks.end))
+              if (entry.end - entry.at >= 86) b.fill(0, entry.at + 50, entry.at + 82);
+          }
+
+          starts.sort((x, y) => x - y);
+          pieces.sort((x, y) => x[0] - y[0]);
+          const used = [];
+          let next = 0;
+          for (const [from, size] of pieces) {
+            while (next < starts.length && starts[next] <= from) next++;
+            const to = size == null ? (starts[next] ?? Infinity) : from + size;
+            const last = used.at(-1);
+            if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+            else if (to > from) used.push([from, to]);
+          }
+          return { used, dropped };
+        }
+
+        // where the frames of one track are, as [start, size]
+        function chunksOf(b, find, sound) {
+          const view = viewOf(b);
+          const sizes = find("stsz").at + 12;
+          const fixed = view.getUint32(sizes);
+          const total = view.getUint32(sizes + 4);
+          const runs = find("stsc").at + 12;
+          const runCount = view.getUint32(runs);
+          let wide = false;
+          let list;
+          try {
+            list = find("stco").at + 12;
+          } catch {
+            list = find("co64").at + 12;
+            wide = true;
+          }
+          const out = [];
+          const count = view.getUint32(list);
+          let run = 0;
+          let sample = 0;
+          for (let i = 0; i < count; i++) {
+            const start = wide
+              ? Number(view.getBigUint64(list + 4 + i * 8))
+              : view.getUint32(list + 4 + i * 4);
+            while (run + 1 < runCount && view.getUint32(runs + 4 + (run + 1) * 12) <= i + 1) run++;
+            const n = Math.min(view.getUint32(runs + 8 + run * 12), total - sample);
+            let size = fixed * n;
+            if (!fixed)
+              for (let k = 0; k < n; k++) size += view.getUint32(sizes + 8 + 4 * (sample + k));
+            sample += n;
+            // old quicktime sound lies about its sample size, that goes up to the next chunk
+            out.push([start, fixed && sound ? null : size]);
+          }
+          return out;
         }
 
         let isBusy = () => false;
@@ -1345,6 +1493,7 @@
             link = guest = row = null;
             for (const p of old) drop(p);
             $("peers").replaceChildren();
+            $("said").textContent = "";
             $("url").value = $("code").value = "";
             $("qr").replaceChildren();
           }
@@ -1388,7 +1537,9 @@
             const n = link.tries;
             const bits = [];
             if (n >= MAX_TRIES)
-              bits.push("Locked after too many wrong codes. Set a new code to unlock.");
+              bits.push(
+                "Locked after too many wrong codes. Set a new code to unlock it. If that wasn't your receiver, somebody else has the link, so make a new one.",
+              );
             else if (!link.up)
               bits.push(
                 link.signal ? "Can't reach the signaling servers, trying again…" : "Connecting…",
@@ -1398,6 +1549,11 @@
                 "Ready for one person, on the same wifi. Keep this tab open and send the code separately from the link.",
               );
             if (n && n < MAX_TRIES) bits.push(count(n, "wrong code") + " so far.");
+            const here = new Set([...peers.values()].filter((p) => p.open).map((p) => p.id)).size;
+            if (here > 1)
+              bits.push(
+                here + " people have the link open. If you didn't expect that, make a new one.",
+              );
             $("state").textContent = bits.join(" ");
           }
 
@@ -1410,7 +1566,13 @@
             for (const p of peers.values()) if (p.open && !p.box) greet(p);
           }
 
-          async function add(list) {
+          // adding and changing takes a moment with big photos, so it's one after the other
+          let work = Promise.resolve();
+          function add(list) {
+            work = work.then(() => addNow(list)).catch(() => say("Couldn't add these files."));
+          }
+
+          async function addNow(list) {
             const known = [...files.values()].map((f) => f.from);
             const fresh = list.filter(
               ({ file, path }) =>
@@ -1422,21 +1584,39 @@
                 ),
             );
             if (!fresh.length) return;
+            if (files.size + fresh.length > MAX_FILES)
+              return say(`That's more than ${MAX_FILES} files. Put them in a zip first.`);
             say("");
             if (!link) share();
             const { strip, rename } = prefs;
             for (const from of fresh) {
-              let clean = null;
-              if (strip) clean = await withoutMeta(from.file).catch(() => null);
-              files.set(randomId(), {
-                from,
-                file: clean || from.file,
-                path: rename ? alias(from.path) : from.path,
-                clean: !!clean,
-                strip,
-              });
+              const path = rename ? alias(from.path) : from.path;
+              files.set(randomId(), await prepare(from, path, strip));
             }
             changed();
+          }
+
+          async function prepare(from, path, strip) {
+            const clean = strip ? await withoutMeta(from.file).catch(() => null) : null;
+            return { from, path, strip, file: clean || from.file, clean: !!clean };
+          }
+
+          // the setting counts for what's in the list already, too. those get a new id, so the
+          // other side can't mix up the two versions. what is on its way or done stays
+          async function redo() {
+            const fresh = new Map();
+            const { strip } = prefs;
+            const fixed = (id) => guest?.saved.has(id) || guest?.peer?.job?.id === id;
+            for (const [id, f] of files)
+              if (f.strip !== strip && !fixed(id))
+                fresh.set(id, await prepare(f.from, f.path, strip));
+            const all = [...files];
+            files.clear();
+            for (const [id, f] of all) {
+              if (fresh.has(id) && !fixed(id)) files.set(randomId(), fresh.get(id));
+              else files.set(id, f);
+            }
+            if (fresh.size) changed();
           }
 
           // same folder, same new name, so the structure survives. the ending has to stay or
@@ -1476,7 +1656,7 @@
                       { text: f.from.path, title: f.from.path },
                       f.path === f.from.path ? null : el("em", { text: " → " + f.path }),
                     ),
-                    el("small", { text: size(f.file.size) + (f.strip ? cleaned(f) : "") }),
+                    el("small", { text: size(f.file.size) + cleaned(f) }),
                     f.hex ? hashTag(f.hex) : null,
                     button("Remove", () => {
                       files.delete(id);
@@ -1534,9 +1714,9 @@
 
           async function onSignal(msg) {
             const { signal } = link;
-            const p = peers.get(msg.from);
+            const p = peers.get(msg.from + " " + msg.n);
             if (msg.t === "answer") {
-              if (!p || p.n !== msg.n || p.pc.signalingState !== "have-local-offer") return;
+              if (!p || p.pc.signalingState !== "have-local-offer") return;
               try {
                 await p.pc.setRemoteDescription({ type: "answer", sdp: localOnly(msg.sdp) });
               } catch {
@@ -1548,23 +1728,39 @@
             // the link is for one person, everyone else doesn't even get an answer to connect to
             if (guest && msg.from !== guest.id)
               return signal.send(msg.from, { t: "taken", n: msg.n });
-            if (p && msg.n <= p.n) {
+            if (p) {
               // they're still asking, so the offer got lost somewhere
-              if (msg.n === p.n && p.offer && !p.open) signal.send(msg.from, p.offer);
+              if (p.offer && !p.open) signal.send(msg.from, p.offer);
               return;
             }
-            // the running connection of the guest stays until the new one has proven itself
-            if (p && p !== guest?.peer) drop(p);
-            if (!p && peers.size >= MAX_DOORS)
-              return signal.send(msg.from, { t: "full", n: msg.n });
+            // older connections of the same person stay, anyone with the link could be asking in
+            // their name. when it's crowded, whoever stood there longest without a code goes
+            if (peers.size >= MAX_DOORS) {
+              const now = Date.now();
+              const idle = [...peers.values()].find(
+                (x) => !x.box && now - x.since > (guest ? 10000 : 60000),
+              );
+              if (!idle) return signal.send(msg.from, { t: "full", n: msg.n });
+              drop(idle);
+            }
             connect(msg.from, msg.n);
           }
 
           async function connect(id, n) {
             const pc = new RTCPeerConnection();
             const dc = pc.createDataChannel("files");
-            const p = { id, n, pc, dc, open: false, gone: false, job: null, wake: () => {} };
-            peers.set(id, p);
+            const p = {
+              id,
+              key: id + " " + n,
+              since: Date.now(),
+              pc,
+              dc,
+              open: false,
+              gone: false,
+              job: null,
+              wake: () => {},
+            };
+            peers.set(p.key, p);
 
             dc.binaryType = "arraybuffer";
             dc.bufferedAmountLowThreshold = BUFFER / 2;
@@ -1577,6 +1773,7 @@
             dc.onopen = () => {
               p.open = true;
               greet(p);
+              drawState();
             };
             pc.onconnectionstatechange = () => pc.connectionState === "failed" && drop(p);
             setTimeout(() => p.open || drop(p), 40000);
@@ -1669,6 +1866,8 @@
             const allow = button("Allow", () => {
               if (guest) return;
               guest = { id: p.id, token: p.token, saved: new Set() };
+              // the other side may still be comparing
+              $("said").textContent = "Safety words: " + p.words;
               letIn(p);
             });
             allow.classList.add("main");
@@ -1719,14 +1918,22 @@
             p.door?.remove();
             p.wake();
             p.pc.close();
-            if (peers.get(p.id) === p) peers.delete(p.id);
+            if (peers.get(p.key) === p) peers.delete(p.key);
             if (guest?.peer === p) guest.peer = null;
             draw();
             if (guest) checkDone();
+            else drawState();
           }
 
           function onRequest(p, msg) {
             if (guest?.peer !== p) return; // nothing before they're let in
+            if (msg.t === "mismatch") {
+              forget();
+              share();
+              return say(
+                "The receiver says the safety words don't match, so that link is closed. This is a new one.",
+              );
+            }
             if (msg.t === "get") {
               stream(p, msg);
             } else if (p.job && msg.req === p.job.req) {
@@ -1876,14 +2083,20 @@
             add(out);
           }
 
-          for (const key of ["strip", "rename"]) {
-            $(key).checked = prefs[key];
-            $(key).addEventListener("change", () => {
-              prefs[key] = $(key).checked;
+          $(prefs.strip ? "strip" : "keep").checked = true;
+          $("rename").checked = prefs.rename;
+          for (const id of ["strip", "keep"]) {
+            $(id).addEventListener("change", () => {
+              prefs.strip = $("strip").checked;
               savePrefs();
-              if (files.size) toast("Counts for files you add from now on");
+              work = work.then(redo).catch(() => say("Couldn't change these files."));
             });
           }
+          $("rename").addEventListener("change", () => {
+            prefs.rename = $("rename").checked;
+            savePrefs();
+            if (files.size) toast("Counts for files you add from now on");
+          });
           $("pick").addEventListener("click", () => $("files").click());
           $("pickDir").addEventListener("click", () => $("dir").click());
           $("files").addEventListener("change", () => fromInput($("files")));
@@ -1918,6 +2131,7 @@
           });
           $("codeNew").addEventListener("click", () => setCode(randomCode()));
           $("relink").addEventListener("click", relink);
+          $("fresh").addEventListener("click", relink);
           $("url").addEventListener("focus", () => $("url").select());
           $("copy").addEventListener("click", () => {
             navigator.clipboard.writeText($("url").value).then(
@@ -1933,7 +2147,7 @@
         // the path is whatever the sender says it is. no climbing out of the folder, no characters
         // windows chokes on and no invisible ones that make an .exe look like a .jpg
         function cleanPath(path) {
-          const parts = String(path)
+          const parts = path
             .slice(0, 2000)
             .split(/[/\\]/)
             .map((s) =>
@@ -1941,11 +2155,22 @@
                 .replace(/[\p{Cc}\p{Cf}]/gu, "")
                 .replace(/[<>:"|?*]/g, "_")
                 .replace(/[. ]+$/, "")
-                .trim(),
+                .trim()
+                // hidden files, and names that windows does something special with
+                .replace(/^\.+/, "_")
+                .replace(/^(?=(con|prn|aux|nul|com\d|lpt\d|desktop|autorun)(\.|$))/i, "_"),
             )
             .filter(Boolean);
           return parts.length ? parts : ["file"];
         }
+
+        // things that do something when you open them
+        const RISKY = new RegExp(
+          "\\.(exe|msi|msix|appx|com|scr|pif|bat|cmd|ps1|vbs?|vbe|jse?|mjs|wsf|wsh|hta|cpl|msc|reg|" +
+            "inf|lnk|url|scf|library-ms|chm|jar|iso|img|vhdx?|dll|sys|xll|docm|xlsm|pptm|dmg|pkg|app|" +
+            "command|workflow|scpt|terminal|webloc|sh|bash|run|desktop|appimage|deb|rpm|apk|html?|svg)$",
+          "i",
+        );
 
         // a sink is somewhere to put bytes: write(blob), close(), abort()
         async function diskSink(handle) {
@@ -2062,9 +2287,14 @@
           let req = 0;
           let timers = [];
           let brokers = 0;
+          let taken = false;
           let box = null;
           let hello = null;
-          let code = "";
+          let typed = 0;
+          let checking = false; // a code was sent and there's no answer yet
+          let compare = null; // the box with the safety words
+          let confirmed = false; // the words are the same
+          let used = false; // was let in once
           let token = null;
           let proof = null;
           let inside = false; // let in by the sender
@@ -2099,7 +2329,7 @@
             if (dc) dc.onclose = null;
             pc?.close();
             pc = dc = box = hello = proof = null;
-            inside = linked = false;
+            inside = linked = checking = false;
             inbox = Promise.resolve();
             $("doors").replaceChildren();
             $("enter").hidden = true;
@@ -2107,6 +2337,7 @@
 
           function connect() {
             hangUp();
+            taken = false;
             attempt++;
             const again = () => {
               if (pc) return;
@@ -2126,7 +2357,12 @@
 
           async function onSignal(msg) {
             if (stopped || msg.n !== attempt || pc) return;
-            if (msg.t === "taken") return stop(USED);
+            if (msg.t === "taken") {
+              // anyone with the link can say that, so give the sender a moment to say otherwise
+              if (!taken) later(() => !pc && stop(USED), 6000);
+              taken = true;
+              return;
+            }
             if (msg.t === "full") return say("Too many people are trying this link, waiting…");
             if (msg.t !== "offer") return;
             const mine = (pc = new RTCPeerConnection());
@@ -2171,7 +2407,6 @@
             secret.fill(0);
             token?.fill(0);
             token = null;
-            code = "";
             $("codeIn").value = "";
           }
 
@@ -2191,23 +2426,37 @@
 
           async function onHandshake(mine, msg) {
             if (msg.t === "bye") return lost();
+            // once we were in, the real sender only ever asks for the key from back then
+            const stranger = msg.t === "taken" || (msg.t === "hello" && msg.mode !== "resume");
+            if (used && stranger) return lost();
             if (msg.t === "taken") return stop(USED);
             if (box) return;
             if (msg.t === "hello") {
               hello = msg;
               proof = null;
               if (msg.mode === "resume") return token ? answer(mine, msg) : stop(USED);
-              if (code) return answer(mine, msg);
+              if (typed >= MAX_TYPED)
+                return stop("Too many codes that didn't work. Ask the sender for a new link.");
+              // every typed code is good for one answer. if it went out again on its own, someone
+              // posing as the sender could try all codes against it
               $("enter").hidden = false;
-              if (left == null) say("Found the sender.", "info");
-              else say(`Wrong code, ${left} ${left === 1 ? "try" : "tries"} left.`);
+              if (left != null) {
+                say(
+                  `Wrong code, ${left} ${left === 1 ? "try" : "tries"} left.` +
+                    (typed > 1
+                      ? " If you're sure it was right, someone may be posing as the sender. Ask for a new link then."
+                      : ""),
+                );
+              } else if (checking) say("The sender asked again. Is it still the same code?");
+              else say("Found the sender.", "info");
+              checking = false;
               $("codeIn").focus();
             } else if (msg.t === "wrong") {
-              code = "";
+              checking = false;
               $("codeIn").value = "";
               left = Number(msg.left) || 0;
             } else if (msg.t === "locked") {
-              code = "";
+              checking = false;
               $("enter").hidden = true;
               say("Too many wrong codes, the link is locked. The sender has to set a new code.");
               left = null;
@@ -2221,21 +2470,46 @@
               if (mine !== pc) return;
               left = null;
               $("enter").hidden = true;
-              token ||= keys.token;
               box = proof.box;
               if (resume) return;
+              typed = 0;
+              checking = confirmed = false;
+              $("codeIn").value = "";
+              token = keys.token;
               say("");
-              $("doors").replaceChildren(
-                wordBox(
-                  "The code is right. Your safety words:",
-                  words,
-                  "Read them to the sender, on a call for example. They have to see the same four " +
-                    "before letting you in.",
-                ),
+              compare = wordBox(
+                "The code is right. Your safety words:",
+                words,
+                "Compare them with the sender, on a call for example. All four have to be the same.",
+                button("They match", () => {
+                  confirmed = true;
+                  compare.lastChild.remove();
+                  if (inside) welcome();
+                  else say("Waiting for the sender to let you in.", "info");
+                }),
+                button("They don't match", () => {
+                  tell({ t: "mismatch" });
+                  compare.remove();
+                  stopped = true;
+                  const why =
+                    "That wasn't the sender. Don't use this link, ask them for a new one.";
+                  setTimeout(() => stop(why), inside ? 500 : 0);
+                }),
               );
+              compare.querySelector("button").classList.add("main");
+              $("doors").replaceChildren(compare);
             }
           }
+
+          // both sides said yes
+          function welcome() {
+            $("doors").replaceChildren();
+            say("Connected, on the same network.", "info");
+            drawAll();
+          }
+
           function lost() {
+            if (stopped) return;
             const wasUp = linked;
             if (active) active.live = false;
             connect();
@@ -2252,7 +2526,7 @@
             }
           }
 
-          async function answer(mine, msg) {
+          async function answer(mine, msg, code) {
             const resume = msg.mode === "resume";
             const prints = fingerprints(mine.remoteDescription, mine.localDescription);
             const reply = { t: "join", to: msg.nonce, nonce: randomId(32), share: "" };
@@ -2308,9 +2582,10 @@
               inside = true;
               // used up now, no reason to leave it in the address bar
               history.replaceState(null, "", location.pathname + location.search);
-              $("doors").replaceChildren();
-              say("Connected, on the same network.", "info");
-              return;
+              used = true;
+              if (confirmed) return welcome();
+              $("doors").replaceChildren(compare);
+              return say("The sender let you in. Compare the words before you go on.", "info");
             }
             if (msg.t === "list") return onList(msg);
             if (!active || msg.req !== active.req) return;
@@ -2322,7 +2597,10 @@
           function onList(msg) {
             if (msg.first) incoming = [];
             if (!Array.isArray(msg.files)) return;
-            incoming.push(...msg.files);
+            if (incoming.length + msg.files.length > MAX_FILES)
+              return stop("The sender's list is too long, so the connection was closed.");
+            const proper = (f) => typeof f?.id === "string" && typeof f.path === "string";
+            incoming.push(...msg.files.filter((f) => proper(f) && f.id.length <= 32));
             if (!msg.last) return;
 
             const ids = new Set(incoming.map((f) => f.id));
@@ -2334,7 +2612,9 @@
             }
             for (const { id, path, size: bytes } of incoming) {
               if (files.has(id) || !Number.isSafeInteger(bytes) || bytes < 0) continue;
-              files.set(id, { id, parts: cleanPath(path), size: bytes, got: 0, state: "" });
+              const parts = cleanPath(path);
+              const risky = RISKY.test(parts.at(-1));
+              files.set(id, { id, parts, risky, size: bytes, got: 0, state: "" });
             }
             drawAll();
             // back after a drop: ask for the rest of what was running
@@ -2452,6 +2732,11 @@
           }
 
           async function save(f) {
+            if (f.risky && !f.sure) {
+              f.sure = true;
+              draw(f);
+              return toast("This can run code on your device. Only save it if you expected it.");
+            }
             if (f.size > SMALL && window.showSaveFilePicker) {
               try {
                 const handle = await showSaveFilePicker({ suggestedName: f.parts.at(-1) });
@@ -2464,10 +2749,19 @@
           }
 
           async function saveAll() {
-            const list = [...files.values()].filter(
+            const open = [...files.values()].filter(
               (f) => !["saved", "busy", "waiting"].includes(f.state),
             );
-            if (!list.length) return toast("Nothing left to save");
+            const list = open.filter((f) => !f.risky || f.sure);
+            if (!list.length && open.length) {
+              for (const f of open) {
+                f.sure = true;
+                draw(f);
+              }
+              toast("Only files that can run code are left. Press again if you expected them.");
+            } else if (list.length < open.length) toast("Left out files that can run code.");
+            else if (!list.length) toast("Nothing left to save");
+            if (!list.length) return;
             if (list.length === 1) return save(list[0]);
             if (window.showDirectoryPicker) {
               try {
@@ -2489,7 +2783,7 @@
 
           function drawAll() {
             const list = [...files.values()];
-            $("box").hidden = !list.length;
+            $("box").hidden = !list.length || !confirmed;
             const bytes = list.reduce((n, f) => n + f.size, 0);
             $("total").textContent = `${count(list.length, "file")}, ${size(bytes)}`;
             $("all").hidden = list.length < 2;
@@ -2523,9 +2817,12 @@
             go.textContent =
               { busy: "Cancel", waiting: "Cancel", saved: "Save again", failed: "Try again" }[
                 f.state
-              ] || "Save";
+              ] || (f.risky && f.sure ? "Save anyway" : "Save");
             if (busy) note.textContent = progress(f.got, f.size, f.live ? f.rate(f.got) : 0);
-            else note.textContent = size(f.size) + (f.state ? " · " + f.state : "");
+            else {
+              const warn = f.risky ? " · can run code" : "";
+              note.textContent = size(f.size) + warn + (f.state ? " · " + f.state : "");
+            }
           }
 
           addEventListener("pagehide", () => {
@@ -2534,13 +2831,15 @@
           });
           $("enter").addEventListener("submit", (e) => {
             e.preventDefault();
-            const typed = cleanCode($("codeIn").value);
-            if (!typed || !hello) return;
-            code = typed;
+            const code = cleanCode($("codeIn").value);
+            if (!code || !hello || checking) return;
+            typed++;
+            checking = true;
+            left = null;
             $("enter").hidden = true;
             say("Checking the code…", "info");
             const mine = pc;
-            answer(mine, hello).catch(() => mine === pc && lost());
+            answer(mine, hello, code).catch(() => mine === pc && lost());
           });
           $("all").addEventListener("click", saveAll);
           setInterval(() => {
