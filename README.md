@@ -32,15 +32,17 @@ The sender's tab has to stay open. Closing it ends the link for good.
 2. Both sides have that secret, because it's in the link you sent. So there is no key to exchange
    first: each side derives the same room name and AES-256-GCM key from it (HKDF), and uses them to
    swap the WebRTC handshake over public MQTT brokers. The brokers only see encrypted handshakes of
-   a few KB, never a file, a file name or the code.
+   a few KB, never a file, a file name or the code. Each message is sealed to its room and
+   recipient, and a repeated one is ignored.
 3. The browsers connect over WebRTC, which has its own encryption (DTLS). Then they run
    [CPace](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/) with the code, a
    password-authenticated key exchange (PAKE). Each side sends a value made from the code and a
    random number, and both only end up with the same key if the codes match. That proves the
    receiver knows the code without sending it, and what is sent can't be used to try codes offline.
-4. The result is tied to this exact connection (both DTLS fingerprints) and to the link secret, and
-   gives new AES-256-GCM keys for each direction. File names, files and all messages are sealed with
-   them, inside the encryption WebRTC already does.
+4. The result is tied to this exact connection (both DTLS fingerprints, in the order sender and
+   receiver), to the room and to the link secret, and gives new AES-256-GCM keys for each direction.
+   Messages are numbered, so one that is dropped, repeated or swapped breaks the seal. File names,
+   files and all messages are sealed with them, inside the encryption WebRTC already does.
 5. Both sides show four words made from those keys. If someone sat in the middle, the words would
    differ. Nothing about the files is sent before the sender clicks **Allow**, and the receiver
    doesn't get to see or save anything before clicking **They match**.
@@ -74,8 +76,9 @@ CPace matches the X25519 test vectors in the draft.
   file has to match the SHA-256 of what was sent. Click a checksum to copy it and compare.
 - **Code sneaking into the page.** The content security policy lists the hash of the one script and
   the one stylesheet, so the browser won't run anything else. Apart from WebRTC, which these
-  policies don't cover, it only allows connections to the brokers. The page itself refuses to run
-  inside another page, since GitHub Pages can't send the header for that.
+  policies don't cover, it only allows connections to the brokers. GitHub Pages can't send the
+  header that forbids framing (`frame-ancestors`), so a script checks for it instead: inside another
+  page, no buttons show up. That's best effort, not enforced by the browser.
 - **Leftovers.** The page drops the link, the keys and the file list a minute after everything was
   received, or when the tab closes. That's cleaning up, not a guarantee, see below. The secret
   leaves the receiver's address bar once they're in, and files that had to be parked on disk are
@@ -158,8 +161,9 @@ without that the browser refuses to run the page.
 - Metadata in other types stays, like HEIC photos, PDFs and Office files. The file list says which
   files were cleaned. In videos only the picture and the sound stay. GPS tracks from drones and
   action cams are blanked, and so are subtitles and chapters. Something written into the picture or
-  its data stream stays. Photos lose extras like HDR layers and motion clips, the picture itself
-  isn't touched. With **Keep** all of that stays.
+  its data stream stays, and so do unusual extra blocks in PNG, WebP and JPEG, like content
+  credentials (C2PA) in a PNG. Photos lose extras like HDR layers and motion clips, the picture
+  itself isn't touched. With **Keep** all of that stays.
 - The page doesn't compress anything, but an iPhone does it before the page gets the file: videos
   picked from the photo library are compressed, and photos may be converted. For the original, save
   it to the Files app and pick it from there. For photos, setting the format to **Current** under
@@ -167,6 +171,8 @@ without that the browser refuses to run the page.
 - Both devices have to be on the same network. Guest wifi and access points with client isolation
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
+- Up to 10,000 files at once. Thousands of files can freeze a slow phone for some seconds, a zip is
+  quicker.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17, or newer.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first and take up space twice until the page is opened again a day or more later. Safari before 26
