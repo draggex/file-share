@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-uLh3J8ZdysFkXyfL2ac+Bxx3g2Y3bhZOpV3I3oxmg5U='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-Z35C8uNMJhH6ivj+bcYU6QNsqaLdfeO8AssOpjBGUck='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -489,6 +489,7 @@
         <div class="head">
           <h2>Files</h2>
           <span id="total"></span>
+          <button class="btn" id="zip" type="button" hidden>Save as .zip</button>
           <button class="btn main" id="all" type="button" hidden>Save all</button>
         </div>
         <ul class="list" id="list"></ul>
@@ -502,7 +503,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.7.1";
+        const DGX_VERSION = "1.8.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -1282,7 +1283,7 @@
         // browsers hide the address behind a made up name. when they can't, they say nothing at all
         const noAddress =
           "Another program on that device can be using port 5353, or a VPN, an extension or a privacy setting blocks it. " +
-          "To get around it, allow the microphone for this page in the browser's site settings and reload. " +
+          "Another browser like Firefox may just work. Or allow the microphone for this page in the site settings and reload. " +
           "The page never uses it, but the browser then stops hiding the address.";
 
         async function whyNot({ mine, theirs, sent, got }) {
@@ -2657,11 +2658,14 @@
           "i",
         );
 
-        // a sink is somewhere to put bytes: write(blob), close(), abort()
+        // a sink is somewhere to put bytes: write(blob), close(), abort(). the zip also needs to write
+        // at a place of its own and to cut off what came after one
         async function diskSink(handle) {
           const out = await handle.createWritable();
           return {
-            write: (blob) => out.write(blob),
+            write: (data, position) =>
+              out.write(position === undefined ? data : { type: "write", position, data }),
+            cut: (length) => out.truncate(length),
             close: () => out.close(),
             abort: () => out.abort(),
           };
@@ -2701,11 +2705,19 @@
         }
 
         function memorySink(name) {
-          let parts = [];
+          const parts = new Map(); // by where they start
+          let end = 0;
           return {
-            write: async (blob) => void parts.push(blob),
-            close: async () => offer(new Blob(parts), name),
-            abort: async () => void (parts = []),
+            async write(blob, at = end) {
+              parts.set(at, blob);
+              end = Math.max(end, at + blob.size);
+            },
+            async cut(length) {
+              for (const at of parts.keys()) if (at >= length) parts.delete(at);
+              end = length;
+            },
+            close: async () => offer(new Blob([...parts.values()]), name),
+            abort: async () => parts.clear(),
           };
         }
 
@@ -2728,6 +2740,184 @@
               await out.abort();
               await root.removeEntry(temp);
             },
+          };
+        }
+
+        const CRC = Int32Array.from({ length: 256 }, (_, n) => {
+          for (let i = 0; i < 8; i++) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
+          return n;
+        });
+
+        function crc32(crc, b) {
+          for (let i = 0; i < b.length; i++) crc = CRC[(crc ^ b[i]) & 255] ^ (crc >>> 8);
+          return crc;
+        }
+
+        // little endian fields, each as [bytes, value]
+        function fields(...list) {
+          const out = [];
+          for (let [bytes, n] of list) {
+            for (; bytes--; n = Math.floor(n / 256)) out.push(n % 256);
+          }
+          return new Uint8Array(out);
+        }
+
+        // a zip that's written while the files come in. nothing gets compressed, photos and videos
+        // wouldn't shrink anyway. a file that fails halfway is cut off again, the rest stays good
+        function zipInto(out) {
+          const FULL = 0xffffffff; // sizes from here on go in the zip64 fields
+          const now = new Date();
+          const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+          const date =
+            ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+          const names = new Set();
+          const packed = [];
+          let end = 0;
+          let last = Promise.resolve();
+          // one thing at a time, and after an error nothing works anymore
+          const then = (step) => (last = last.then(step));
+
+          function unique(path) {
+            const dot = path.lastIndexOf(".");
+            const cut = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+            let name = path;
+            for (let i = 1; names.has(name.toLowerCase()); i++) {
+              name = `${path.slice(0, cut)} (${i})${path.slice(cut)}`;
+            }
+            names.add(name.toLowerCase());
+            return name;
+          }
+
+          // what the header of a file and its line in the index have in common. 2048 is for utf-8 names
+          function about(f, big, extra) {
+            const bytes = big ? FULL : f.size;
+            return [
+              ...[
+                [2, big ? 45 : 20],
+                [2, 2048],
+                [2, 0],
+                [2, time],
+                [2, date],
+                [4, f.crc],
+              ],
+              ...[
+                [4, bytes],
+                [4, bytes],
+                [2, f.name.length],
+                [2, extra],
+              ],
+            ];
+          }
+
+          function header(f) {
+            const big = f.size >= FULL;
+            const head = fields([4, 0x04034b50], ...about(f, big, big ? 20 : 0));
+            const more = big ? fields([2, 1], [2, 16], [8, f.size], [8, f.size]) : [];
+            return new Blob([head, f.name, new Uint8Array(more)]);
+          }
+
+          function line(f) {
+            const big = f.size >= FULL || f.at >= FULL;
+            const head = fields(
+              ...[[4, 0x02014b50], [2, big ? 45 : 20], ...about(f, big, big ? 28 : 0)],
+              ...[
+                [2, 0],
+                [2, 0],
+                [2, 0],
+                [4, 0],
+                [4, big ? FULL : f.at],
+              ],
+            );
+            const more = big ? fields([2, 1], [2, 24], [8, f.size], [8, f.size], [8, f.at]) : [];
+            return new Blob([head, f.name, new Uint8Array(more)]);
+          }
+
+          async function put(blob) {
+            await out.write(blob, end);
+            end += blob.size;
+          }
+
+          return {
+            async add(path, bytes) {
+              const name = unique(path);
+              const f = { name: text.encode(name), size: bytes, crc: 0, at: 0 };
+              let crc = -1;
+              await then(() => {
+                f.at = end;
+                return put(header(f));
+              });
+              return {
+                write: (blob) =>
+                  then(async () => {
+                    crc = crc32(crc, new Uint8Array(await blob.arrayBuffer()));
+                    await put(blob);
+                  }),
+                close: () =>
+                  then(async () => {
+                    f.crc = ~crc >>> 0;
+                    await out.write(header(f), f.at);
+                    packed.push(f);
+                  }),
+                abort: () =>
+                  then(async () => {
+                    if (packed.at(-1) === f) packed.pop();
+                    names.delete(name.toLowerCase());
+                    await out.cut(f.at);
+                    end = f.at;
+                  }),
+              };
+            },
+            close: () =>
+              then(async () => {
+                const at = end;
+                await put(new Blob(packed.map(line)));
+                const bytes = end - at;
+                const n = packed.length;
+                if (at >= FULL || bytes >= FULL) {
+                  const index = end;
+                  await put(
+                    new Blob([
+                      fields(
+                        ...[
+                          [4, 0x06064b50],
+                          [8, 44],
+                          [2, 45],
+                          [2, 45],
+                          [4, 0],
+                          [4, 0],
+                        ],
+                        ...[
+                          [8, n],
+                          [8, n],
+                          [8, bytes],
+                          [8, at],
+                        ],
+                      ),
+                      fields([4, 0x07064b50], [4, 0], [8, index], [4, 1]),
+                    ]),
+                  );
+                }
+                await put(
+                  new Blob([
+                    fields(
+                      ...[
+                        [4, 0x06054b50],
+                        [2, 0],
+                        [2, 0],
+                        [2, n],
+                        [2, n],
+                      ],
+                      ...[
+                        [4, Math.min(bytes, FULL)],
+                        [4, Math.min(at, FULL)],
+                        [2, 0],
+                      ],
+                    ),
+                  ]),
+                );
+                await out.close();
+              }),
+            abort: () => out.abort(),
           };
         }
 
@@ -2766,6 +2956,7 @@
           let incoming = [];
           let queue = [];
           let active = null;
+          const zips = new Set(); // still being filled
           let pc = null;
           let dc = null;
           let attempt = 0;
@@ -2906,11 +3097,13 @@
             hangUp();
             signal.close();
             forget();
-            queue.forEach((f) => (f.state = ""));
-            queue = [];
+            for (const f of queue.splice(0)) {
+              f.state = "";
+              leaveZip(f);
+            }
             if (active) fail(active, "The connection is gone.");
             for (const f of files.values()) draw(f);
-            $("all").hidden = true;
+            $("all").hidden = $("zip").hidden = true;
             say(why, cls);
           }
 
@@ -3103,10 +3296,11 @@
 
             const ids = new Set(incoming.map((f) => f.id));
             for (const [id, f] of files) {
-              if (ids.has(id) || f.state === "saved") continue;
+              if (ids.has(id) || f.state === "saved" || f.state === "zipped") continue;
               if (f === active) fail(f, "The sender removed this file.");
               queue = queue.filter((q) => q !== f);
               files.delete(id);
+              leaveZip(f);
             }
             for (const { id, path, size: bytes } of incoming) {
               if (files.has(id) || !Number.isSafeInteger(bytes) || bytes < 0) continue;
@@ -3179,11 +3373,13 @@
               await f.writing;
               if (active !== f) return;
               await f.sink.close();
+              if (active !== f) return;
             } catch {
               return fail(f, "Couldn't write to disk, it might be full.");
             }
             tell({ t: "ack", req: f.req, got: f.size, done: true });
-            f.state = "saved";
+            f.state = f.zip ? "zipped" : "saved";
+            f.zip?.done.push(f);
             f.hex = hex;
             settle(f);
           }
@@ -3203,13 +3399,36 @@
             f.held = [];
             draw(f);
             setTitle();
+            leaveZip(f);
             next();
           }
 
-          function enqueue(list, open) {
+          // the zip is finished once nothing is on its way into it anymore
+          async function leaveZip(f) {
+            const zip = f.zip;
+            f.zip = null;
+            if (!zip?.left.delete(f) || zip.left.size) return;
+            try {
+              if (zip.done.length) await zip.to.close();
+              else await zip.to.abort();
+              for (const one of zip.done) one.state = "saved";
+              const missing = zip.total - zip.done.length;
+              if (zip.done.length && missing) toast(`${count(missing, "file")} not in the zip`);
+            } catch {
+              zip.to.abort().catch(() => {});
+              for (const one of zip.done) one.state = "failed";
+              toast("Couldn't finish the zip, the disk might be full.");
+            }
+            zips.delete(zip);
+            zip.done.forEach(draw);
+          }
+
+          function enqueue(list, open, zip = null) {
             for (const f of list) {
               if (f === active || f.state === "waiting") continue;
               f.open = () => open(f);
+              f.zip = zip;
+              zip?.left.add(f);
               f.state = "waiting";
               queue.push(f);
               draw(f);
@@ -3246,9 +3465,10 @@
             enqueue([f], plainSink);
           }
 
-          async function saveAll() {
+          // everything that isn't saved yet, except what can run code until it's asked for twice
+          function unsaved() {
             const open = [...files.values()].filter(
-              (f) => !["saved", "busy", "waiting"].includes(f.state),
+              (f) => !["saved", "zipped", "busy", "waiting"].includes(f.state),
             );
             const list = open.filter((f) => !f.risky || f.sure);
             if (!list.length && open.length) {
@@ -3259,6 +3479,11 @@
               toast("Only files that can run code are left. Press again if you expected them.");
             } else if (list.length < open.length) toast("Left out files that can run code.");
             else if (!list.length) toast("Nothing left to save");
+            return list;
+          }
+
+          async function saveAll() {
+            const list = unsaved();
             if (!list.length) return;
             if (list.length === 1) return save(list[0]);
             if (window.showDirectoryPicker) {
@@ -3272,11 +3497,34 @@
             enqueue(list, plainSink);
           }
 
+          async function saveZip() {
+            const list = unsaved();
+            if (!list.length) return;
+            const bytes = list.reduce((n, f) => n + f.size, 0);
+            // a folder that was sent as a whole gives the zip its name
+            const [top] = list[0].parts;
+            const whole = list.every((f) => f.parts.length > 1 && f.parts[0] === top);
+            const name = (whole ? top : "files") + ".zip";
+            let sink = null;
+            if (bytes > SMALL && window.showSaveFilePicker) {
+              try {
+                sink = await diskSink(await showSaveFilePicker({ suggestedName: name }));
+              } catch (err) {
+                if (err.name === "AbortError") return;
+              }
+            }
+            sink ||= await plainSink({ parts: [name], size: bytes });
+            const zip = { to: zipInto(sink), left: new Set(), done: [], total: list.length };
+            zips.add(zip);
+            enqueue(list, (f) => zip.to.add(f.parts.join("/"), f.size), zip);
+          }
+
           function cancel(f) {
             if (f === active) return fail(f);
             queue = queue.filter((q) => q !== f);
             f.state = "";
             draw(f);
+            leaveZip(f);
           }
 
           function drawAll() {
@@ -3284,7 +3532,7 @@
             $("box").hidden = !list.length || !confirmed;
             const bytes = list.reduce((n, f) => n + f.size, 0);
             $("total").textContent = `${count(list.length, "file")}, ${size(bytes)}`;
-            $("all").hidden = list.length < 2;
+            $("all").hidden = $("zip").hidden = list.length < 2;
             const shown = list.slice(0, rows);
             for (const f of shown) {
               f.shown = true;
@@ -3320,7 +3568,7 @@
             const [, note, tag, go, bar] = f.row.children;
             const busy = f.state === "busy";
             if (f.hex && !tag.title) tag.replaceWith(hashTag(f.hex));
-            go.hidden = stopped;
+            go.hidden = stopped || f.state === "zipped";
             f.row.className = busy ? "busy" : "";
             bar.style.width = busy ? percent(f.got, f.size) + "%" : "0";
             go.textContent =
@@ -3336,6 +3584,7 @@
 
           addEventListener("pagehide", () => {
             active?.sink?.abort().catch(() => {}); // half a file is no use to anyone
+            for (const zip of zips) zip.to.abort().catch(() => {});
             forget();
           });
           $("enter").addEventListener("submit", (e) => {
@@ -3351,6 +3600,7 @@
             answer(mine, hello, code).catch(() => mine === pc && lost());
           });
           $("all").addEventListener("click", saveAll);
+          $("zip").addEventListener("click", saveZip);
           setInterval(() => {
             stayAwake(!!active);
             if (!active) return;

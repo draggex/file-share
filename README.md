@@ -23,6 +23,9 @@ no size limit. One HTML file, no dependencies.
   sender's file list is emptied, too.
 - The other side picks what to save, or saves everything at once. In Chrome and Edge on a computer,
   folders keep their structure.
+- **Save as .zip** puts everything in one zip, with the folders, in any browser. Files go in
+  unchanged and uncompressed, and the zip can be over 4 GB. If a file fails or is cancelled, the
+  rest still makes a good zip.
 - If the connection drops, it reconnects and the download continues where it stopped.
 - Big files are written to disk as they arrive instead of filling up memory, in browsers that allow
   it.
@@ -209,15 +212,15 @@ page.
   isolation keep devices apart completely, and there is no way around that built in.
 - If a page says the browser gives it no address, typing one in doesn't help. The browser needs UDP
   port 5353 for the `.local` names, and when another program keeps that port to itself, the browser
-  stays silent. On Linux, `sudo ss -ulpn 'sport = :5353'` shows which program it is. Allowing the
-  microphone for the page in the browser's site settings gets around it: the browser then stops
-  hiding the local address. The page never turns the microphone on, and the setting can go back
-  afterwards.
+  stays silent. On Linux, `sudo ss -ulpn 'sport = :5353'` shows which program it is. Another browser
+  like Firefox may just work. Allowing the microphone for the page in the browser's site settings
+  gets around it: the browser then stops hiding the local address. The page never turns the
+  microphone on, and the setting can go back afterwards.
 - Up to 10,000 files at once. The list shows 500 and has a button for more.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer. Those numbers come from what the
-  browsers support. Tested so far: Chromium with automated tests, and a photo from a PC to Safari on
-  a real iPhone. Not tested yet: Firefox, big files on an iPhone and what happens when the phone is
-  locked halfway.
+  browsers support. Tested so far: Chromium with automated tests, a photo from a PC to Safari on a
+  real iPhone, and Firefox on a Linux PC. Not tested yet: big files on an iPhone and what happens
+  when the phone is locked halfway.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first. The copy is deleted five minutes after the file was saved, or the next time the page is
   opened if the tab was closed before that. Safari before 26 keeps them in memory instead.
