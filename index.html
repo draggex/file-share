@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-XM51NwA+w4p3Gin3cqERVrsy2PsVM9+693pe6uwKxYI='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-UtANlSJ+wfSLdMwoFgKVl5f+s96oIUzN9MFQLMl/gZs='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -448,7 +448,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.5.2";
+        const DGX_VERSION = "1.5.3";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -469,6 +469,7 @@
         const MAX_TYPED = 10; // codes the receiver may type in before the page gives up
         const MAX_FILES = 10000; // in one list
         const PAGE = 500; // rows on screen before there's a button for more
+        const MAX_SEEN = 2000; // handshake messages to remember, so none counts twice
         const LINGER = 60000; // from the last file received to wiping everything
 
         // one byte each, for the words both sides compare
@@ -718,7 +719,10 @@
                   len += (byte & 127) * 128 ** (at - 1);
                   at++;
                 } while (byte & 128 && at < 5);
-                if (len > 256 * 1024) return sock.close();
+                if (len > 256 * 1024) {
+                  sock.onmessage = null;
+                  return sock.close();
+                }
                 if (buf.length < at + len) return;
                 const type = buf[0];
                 const body = buf.slice(at, at + len);
@@ -1062,6 +1066,7 @@
           const topic = (who) => `dgx-share/${room}/${who}`;
           const mine = topic(me);
           const seen = new Set();
+          let closed = false;
 
           async function receive(raw) {
             let msg;
@@ -1074,9 +1079,11 @@
             } catch {
               return; // someone else's noise
             }
+            // the link can be gone by the time this is decrypted
             const id = b64(iv);
-            if (seen.has(id)) return;
+            if (closed || seen.has(id)) return;
             seen.add(id);
+            if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value);
             onMessage(msg);
           }
 
@@ -1092,7 +1099,13 @@
             for (const l of links) l.publish(topic(who), payload);
           }
 
-          return { send, close: () => links.forEach((l) => l.close()) };
+          return {
+            send,
+            close() {
+              closed = true;
+              links.forEach((l) => l.close());
+            },
+          };
         }
 
         function wordBox(intro, words, hint, ...buttons) {
