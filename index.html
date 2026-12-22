@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-99o2rbhm+bAZcDUU3u0ORRzx4Yh16QkKxLHAi5jsjVo='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-dRES7L7pubxQZH2Aupgh7EStTMwpdGxW/si+eJgL1uQ='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -435,6 +435,26 @@
         </div>
       </section>
 
+      <form class="ask" id="near" autocomplete="off" hidden>
+        <p>Same router, but the devices don't find each other?</p>
+        <p class="sum">
+          Some routers hide devices on cable and wifi from each other. Type in the local address of
+          this device, and do the same on the other one. On Windows, open the Command Prompt, type
+          ipconfig and look for "IPv4 Address". Only the other device gets it, and it isn't saved.
+        </p>
+        <div class="tools code">
+          <input
+            id="nearIn"
+            type="text"
+            maxlength="15"
+            inputmode="decimal"
+            placeholder="192.168.1.23"
+            aria-label="Local address of this device"
+          />
+          <button class="btn main" type="submit">Use</button>
+        </div>
+      </form>
+
       <div id="doors"></div>
 
       <section id="guest" hidden>
@@ -479,7 +499,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.6.1";
+        const DGX_VERSION = "1.7.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -1210,6 +1230,40 @@
             .join("\r\n");
         }
 
+        // the .local names need the router to pass multicast on, and some don't between cable and
+        // wifi. a page can't find out its own address, but the person in front of it can. the port
+        // is the same one, so it's just a second way to say where we are
+        let address = "";
+        function outgoing(sdp) {
+          const lines = localOnly(sdp).split("\r\n");
+          if (!address) return lines.join("\r\n");
+          return lines
+            .flatMap((line) => {
+              const part = line.split(" ");
+              if (!line.startsWith("a=candidate:") || !/^udp$/i.test(part[2])) return [line];
+              part[0] += "7";
+              part[4] = address;
+              return [line, part.join(" ")];
+            })
+            .join("\r\n");
+        }
+
+        function askAddress(onUse) {
+          if (address || !$("near").hidden) return;
+          $("near").hidden = false;
+          $("near").onsubmit = (e) => {
+            e.preventDefault();
+            const typed = $("nearIn").value.trim();
+            if (!/^[\d.]+$/.test(typed) || !isLocal(typed) || typed.split(".").some((n) => n > 255))
+              return toast(
+                "That's not a local address. They start with 192.168, 10 or 172.16 to 172.31.",
+              );
+            address = typed;
+            $("near").hidden = true;
+            onUse();
+          };
+        }
+
         // one message with all candidates in it instead of a trickle, brokers like that better
         function gathered(pc) {
           return new Promise((done) => {
@@ -1854,7 +1908,7 @@
               );
             else
               bits.push(
-                "Ready for one person, on the same wifi. Keep this tab open and send the code separately from the link.",
+                "Ready for one person, on the same network. Keep this tab open and send the code separately from the link.",
               );
             if (n && n < MAX_TRIES) bits.push(count(n, "wrong code") + " so far.");
             const here = new Set([...peers.values()].filter((p) => p.open).map((p) => p.id)).size;
@@ -2046,6 +2100,7 @@
               if (!p || p.pc.signalingState !== "have-local-offer") return;
               try {
                 await p.pc.setRemoteDescription({ type: "answer", sdp: localOnly(msg.sdp) });
+                p.answered = true;
               } catch {
                 drop(p);
               }
@@ -2100,7 +2155,8 @@
               else if (!p.box) onJoin(p, e.data).catch(() => drop(p));
             };
             dc.onopen = () => {
-              p.open = true;
+              p.open = p.opened = true;
+              $("near").hidden = true;
               greet(p);
               drawState();
             };
@@ -2112,7 +2168,7 @@
               await pc.setLocalDescription(await pc.createOffer());
               await gathered(pc);
               if (p.gone) return;
-              p.offer = { t: "offer", n, sdp: localOnly(pc.localDescription.sdp) };
+              p.offer = { t: "offer", n, sdp: outgoing(pc.localDescription.sdp) };
               link.signal.send(id, p.offer);
             } catch {
               drop(p);
@@ -2241,6 +2297,9 @@
 
           function drop(p) {
             if (p.gone) return;
+            // both sides wanted to, but the network didn't let them
+            if (p.answered && !p.opened && link && ![...peers.values()].some((x) => x.open))
+              askAddress(() => toast("Thanks. Now the same on the other device."));
             p.gone = true;
             p.open = false;
             p.job = null;
@@ -2734,7 +2793,7 @@
                 t: "answer",
                 from: me,
                 n: msg.n,
-                sdp: localOnly(mine.localDescription.sdp),
+                sdp: outgoing(mine.localDescription.sdp),
               });
             } catch {
               if (mine === pc) lost();
@@ -2743,6 +2802,7 @@
 
           function opened() {
             linked = true;
+            $("near").hidden = true;
           }
 
           function forget() {
@@ -2869,9 +2929,10 @@
               );
             } else {
               say(
-                "Found the sender, but not on this network. Both devices have to be on the same wifi, and " +
-                  "guest wifi often keeps them apart. Still trying…",
+                "Found the sender, but there's no direct way to them. Both devices have to be on the same " +
+                  "router, and guest wifi often keeps them apart. Still trying…",
               );
+              askAddress(connect);
             }
           }
 

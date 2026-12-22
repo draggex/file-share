@@ -138,7 +138,8 @@ Nobody has audited this. For things that could get someone hurt, use something t
   can't be worked out from it. The two browsers have to find each other somehow.
 - **The other side** doesn't get your public IP from this page. Only local addresses are exchanged,
   and browsers normally hide those behind random `.local` names (mDNS). With IPv6, devices on the
-  same network can see each other's address anyway.
+  same network can see each other's address anyway. If you type in your local address yourself (see
+  Notes), the other side gets that one as well, and nobody else.
 
 The page uses no STUN or TURN server. Public addresses from the other side are ignored too, so a
 crafted link can't make your browser connect to a server outside. Files go straight from one device
@@ -201,9 +202,11 @@ page.
   picked from the photo library are compressed, and photos may be converted. For the original, save
   it to the Files app and pick it from there. For photos, setting the format to **Current** under
   **Options** in the picker works too.
-- Both devices have to be on the same network. Guest wifi and access points with client isolation
-  keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
-  work, there is no way around it built in.
+- Both devices have to be on the same network. Cable and wifi on the same router is fine. Some
+  routers and VPNs block the `.local` names (mDNS), often between cable and wifi. When that happens,
+  both pages ask for the local address of the device, like `192.168.1.23`. Type it in on both sides
+  and it tries again. Only private addresses are taken. Guest wifi and access points with client
+  isolation keep devices apart completely, and there is no way around that built in.
 - Up to 10,000 files at once. The list shows 500 and has a button for more.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer. Those numbers come from what the
   browsers support. Tested so far: Chromium with automated tests, and a photo from a PC to Safari on
