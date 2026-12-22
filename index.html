@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-ydCnL8bqX7OIILYQpOPCygYbOZruLNAv0jR1bCY+2Wc='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-99o2rbhm+bAZcDUU3u0ORRzx4Yh16QkKxLHAi5jsjVo='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -479,7 +479,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.6.0";
+        const DGX_VERSION = "1.6.1";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -1111,6 +1111,11 @@
           return { number: String(1000 + randomBelow(9000)), words: words.join("-") };
         }
 
+        // two devices only find each other when both reach the same one
+        function reached(up) {
+          return `(Message servers reached: ${up} of ${BROKERS.length})`;
+        }
+
         async function shortRoom(number) {
           const base = await sha256(text.encode("dgx-share short " + number));
           return { base, ...(await derive(base)) };
@@ -1580,6 +1585,7 @@
           let last = null;
           let met = false;
           let openGift = null;
+          let up = 0;
 
           function end(why) {
             clearInterval(timer);
@@ -1600,7 +1606,8 @@
             setup,
             me,
             (msg) => onMessage(msg).catch(() => {}),
-            () => {
+            (n) => {
+              up = n;
               signal && signal.send("host", last);
             },
           );
@@ -1610,7 +1617,11 @@
               end("The sender didn't accept that. Ask them for a new short code.");
             else if (!met && Date.now() - began > 12000)
               say(
-                "Nobody is showing this short code. Is the number right, and is the sender's tab open?",
+                up
+                  ? "Can't find this short code yet, still looking. Check the number, and that the sender's page " +
+                      `still shows the code. ${reached(up)}`
+                  : "This device can't reach the message servers, still trying. A firewall, VPN, virus scanner or " +
+                      "ad blocker may be blocking them.",
               );
           }, 3000);
 
@@ -1753,14 +1764,20 @@
             $("short").value = number + "-" + words;
             $("short").hidden = $("shortName").hidden = false;
             $("shortNew").textContent = "New short code";
-            $("shortState").textContent =
-              `Open ${online() ? location.host + location.pathname : "this page"} on the other device ` +
-              "and type it in there. It works once, and one wrong try burns it.";
+            const drawShort = (up) => {
+              if (mine.short !== short || short.tried) return;
+              const place = online() ? location.host + location.pathname : "this page";
+              $("shortState").textContent = up
+                ? `Open ${place} on the other device and type it in there. It works once, and one wrong ` +
+                  `try burns it. ${reached(up)}`
+                : "Connecting to the message servers, wait with typing it in…";
+            };
+            drawShort(0);
             const setup = await shortRoom(number);
             if (mine.short !== short) return;
             short.base = setup.base;
             const on = (msg) => onShort(mine, short, msg).catch(() => {});
-            short.signal = openSignal(setup, "host", on, () => {});
+            short.signal = openSignal(setup, "host", on, drawShort);
           }
 
           function closeShort(why = "") {
