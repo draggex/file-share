@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-dRES7L7pubxQZH2Aupgh7EStTMwpdGxW/si+eJgL1uQ='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-uLh3J8ZdysFkXyfL2ac+Bxx3g2Y3bhZOpV3I3oxmg5U='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -437,10 +437,13 @@
 
       <form class="ask" id="near" autocomplete="off" hidden>
         <p>Same router, but the devices don't find each other?</p>
+        <p id="why"></p>
         <p class="sum">
           Some routers hide devices on cable and wifi from each other. Type in the local address of
           this device, and do the same on the other one. On Windows, open the Command Prompt, type
-          ipconfig and look for "IPv4 Address". Only the other device gets it, and it isn't saved.
+          ipconfig and look for "IPv4 Address". On Linux, type ip -4 addr and take the one of the
+          wifi or cable, not of virbr0 or docker0. Only the other device gets it, and it isn't
+          saved.
         </p>
         <div class="tools code">
           <input
@@ -499,7 +502,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.7.0";
+        const DGX_VERSION = "1.7.1";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -1248,8 +1251,88 @@
             .join("\r\n");
         }
 
-        function askAddress(onUse) {
-          if (address || !$("near").hidden) return;
+        function hosts(sdp) {
+          const lines = sdp.split("\r\n").filter((x) => x.startsWith("a=candidate:"));
+          return lines
+            .map((x) => x.split(" "))
+            .filter((x) => /^udp$/i.test(x[2]))
+            .map((x) => x[4]);
+        }
+
+        // keeps an eye on a connection that isn't up yet, once it's closed there's nothing to ask
+        function watch(pc) {
+          const seen = { mine: null, theirs: null, sent: 0, got: 0 };
+          const timer = setInterval(async () => {
+            if (pc.connectionState === "connected" || pc.connectionState === "closed")
+              return clearInterval(timer);
+            let sent = 0;
+            let got = 0;
+            for (const s of (await pc.getStats()).values()) {
+              if (s.type !== "candidate-pair") continue;
+              sent += s.requestsSent || 0;
+              got += (s.requestsReceived || 0) + (s.responsesReceived || 0);
+            }
+            seen.sent = Math.max(seen.sent, sent);
+            seen.got = Math.max(seen.got, got);
+          }, 1000);
+          return seen;
+        }
+
+        // what most likely keeps the two apart, seen from here
+        // browsers hide the address behind a made up name. when they can't, they say nothing at all
+        const noAddress =
+          "Another program on that device can be using port 5353, or a VPN, an extension or a privacy setting blocks it. " +
+          "To get around it, allow the microphone for this page in the browser's site settings and reload. " +
+          "The page never uses it, but the browser then stops hiding the address.";
+
+        async function whyNot({ mine, theirs, sent, got }) {
+          let state = "";
+          try {
+            state = (await navigator.permissions.query({ name: "local-network" })).state;
+          } catch {
+            // only chrome and its relatives have that
+          }
+          if (state === "denied")
+            return (
+              "This browser doesn't let the page reach your local network. Click the icon left of the address, " +
+              "open the site settings, allow the local network and reload."
+            );
+          if (mine && !mine.length)
+            return (
+              "This browser gives the page no address at all, so typing one doesn't help. " +
+              noAddress
+            );
+          if (theirs && !theirs.length)
+            return (
+              "The browser on the other device gives its page no address at all, so typing one doesn't help. " +
+              noAddress
+            );
+          const net = (ip) => ip.split(".").slice(0, 3).join(".");
+          const other = theirs?.find((x) => /^[\d.]+$/.test(x));
+          if (address && other && net(address) !== net(other))
+            return `This device is ${address} and the other one ${other}. That looks like two different networks.`;
+          if (got)
+            return "The other device gets through to this one, but the way back is blocked. Check its firewall.";
+          const asks =
+            state === "prompt" ? " If this browser asks about your local network, allow it." : "";
+          if (sent)
+            return (
+              "This device is calling, but nothing comes back. A firewall or VPN on one of them, or a router that keeps " +
+              "wifi devices apart." +
+              asks
+            );
+          return (
+            (other
+              ? "This browser doesn't even try to call the other device, something blocks it here."
+              : "This device can't find the other one by its hidden name. The addresses below usually solve that.") +
+            asks
+          );
+        }
+
+        async function askAddress(seen, onUse) {
+          $("why").textContent = await whyNot(seen);
+          if (!$("near").hidden) return;
+          $("nearIn").value = address;
           $("near").hidden = false;
           $("near").onsubmit = (e) => {
             e.preventDefault();
@@ -2101,6 +2184,7 @@
               try {
                 await p.pc.setRemoteDescription({ type: "answer", sdp: localOnly(msg.sdp) });
                 p.answered = true;
+                p.seen.theirs = hosts(localOnly(msg.sdp));
               } catch {
                 drop(p);
               }
@@ -2137,6 +2221,7 @@
               id,
               key: id + " " + n,
               since: Date.now(),
+              seen: watch(pc),
               pc,
               dc,
               open: false,
@@ -2169,6 +2254,7 @@
               await gathered(pc);
               if (p.gone) return;
               p.offer = { t: "offer", n, sdp: outgoing(pc.localDescription.sdp) };
+              p.seen.mine = hosts(p.offer.sdp);
               link.signal.send(id, p.offer);
             } catch {
               drop(p);
@@ -2299,7 +2385,7 @@
             if (p.gone) return;
             // both sides wanted to, but the network didn't let them
             if (p.answered && !p.opened && link && ![...peers.values()].some((x) => x.open))
-              askAddress(() => toast("Thanks. Now the same on the other device."));
+              askAddress(p.seen, () => toast("Thanks. Now the same on the other device."));
             p.gone = true;
             p.open = false;
             p.job = null;
@@ -2701,6 +2787,7 @@
           let linked = false; // connection is up
           let left = null; // tries, after a wrong code
           let stopped = false;
+          let seen = null; // how the current attempt is going
           let rows = PAGE;
           let inbox = Promise.resolve();
 
@@ -2767,6 +2854,7 @@
             if (msg.t === "full") return say("Too many people are trying this link, waiting…");
             if (msg.t !== "offer") return;
             const mine = (pc = new RTCPeerConnection());
+            seen = watch(mine);
             mine.ondatachannel = (e) => {
               dc = e.channel;
               dc.binaryType = "arraybuffer";
@@ -2785,16 +2873,15 @@
             };
             later(() => mine === pc && dc?.readyState !== "open" && lost(), 15000);
             try {
-              await mine.setRemoteDescription({ type: "offer", sdp: localOnly(msg.sdp) });
+              const offer = localOnly(msg.sdp);
+              seen.theirs = hosts(offer);
+              await mine.setRemoteDescription({ type: "offer", sdp: offer });
               await mine.setLocalDescription(await mine.createAnswer());
               await gathered(mine);
               if (mine !== pc) return;
-              signal.send("host", {
-                t: "answer",
-                from: me,
-                n: msg.n,
-                sdp: outgoing(mine.localDescription.sdp),
-              });
+              const sdp = outgoing(mine.localDescription.sdp);
+              seen.mine = hosts(sdp);
+              signal.send("host", { t: "answer", from: me, n: msg.n, sdp });
             } catch {
               if (mine === pc) lost();
             }
@@ -2920,6 +3007,7 @@
           function lost() {
             if (stopped) return;
             const wasUp = linked;
+            const failed = seen;
             if (active) active.live = false;
             connect();
             if (wasUp) {
@@ -2932,7 +3020,7 @@
                 "Found the sender, but there's no direct way to them. Both devices have to be on the same " +
                   "router, and guest wifi often keeps them apart. Still trying…",
               );
-              askAddress(connect);
+              if (failed) askAddress(failed, connect);
             }
           }
 

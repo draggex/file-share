@@ -204,9 +204,15 @@ page.
   **Options** in the picker works too.
 - Both devices have to be on the same network. Cable and wifi on the same router is fine. Some
   routers and VPNs block the `.local` names (mDNS), often between cable and wifi. When that happens,
-  both pages ask for the local address of the device, like `192.168.1.23`. Type it in on both sides
-  and it tries again. Only private addresses are taken. Guest wifi and access points with client
+  both pages say what they think is wrong and ask for the local address of the device, like
+  `192.168.1.23`. Type it in on both sides and it tries again. Only private addresses are taken. Guest wifi and access points with client
   isolation keep devices apart completely, and there is no way around that built in.
+- If a page says the browser gives it no address, typing one in doesn't help. The browser needs UDP
+  port 5353 for the `.local` names, and when another program keeps that port to itself, the browser
+  stays silent. On Linux, `sudo ss -ulpn 'sport = :5353'` shows which program it is. Allowing the
+  microphone for the page in the browser's site settings gets around it: the browser then stops
+  hiding the local address. The page never turns the microphone on, and the setting can go back
+  afterwards.
 - Up to 10,000 files at once. The list shows 500 and has a button for more.
 - Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer. Those numbers come from what the
   browsers support. Tested so far: Chromium with automated tests, and a photo from a PC to Safari on
