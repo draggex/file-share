@@ -8,6 +8,8 @@ no size limit. One HTML file, no dependencies.
 
 - Files, multiple files or whole folders, by drag and drop, picker or paste.
 - The link comes with a QR code, for getting things onto a phone.
+- No way to send a link? A short code like `4821-orbit-candle-river` does the same. Read it out or
+  write it down, and type it into the page on the other device.
 - You pick a code, or take the random one. The other side needs both the link and the code.
 - Every link works for one person, once. Both sides see four safety words, compare them and confirm.
 - Photos and videos are never compressed or re-encoded. Location, camera, dates and other metadata
@@ -49,6 +51,24 @@ The sender's tab has to stay open. Closing it ends the link for good.
    doesn't get to see or save anything before clicking **They match**.
 6. After that the link is used up. Only the browser that was let in can reconnect, with a key it got
    in step 4.
+
+### The short code
+
+It only exists after you click **Use a short code**, and it replaces both the link and the code.
+
+1. The number says where to meet: the room name comes from it. It isn't secret, and anyone can read
+   what is said in that room.
+2. The three words are the secret. They never go anywhere, not even hashed, because there are few
+   enough to try them all. They only go into CPace, in a run of its own.
+3. The receiver has to prove first that it has the right words. Only then does the sender's page
+   hand over the link and the code, sealed with the key from that run.
+4. From there on it's the same as above: new connection, safety words, **Allow** and **They match**.
+
+The first proof counts, right or wrong, and uses the code up. So a guess has a chance of 1 in 16.7
+million, and after a wrong one you have to make a new code by hand. That goes both ways: someone
+posing as the sender gets one guess for each code you type.
+
+### The transfer
 
 The receiver confirms what it has written, and the sender never runs more than 16 MB ahead. A
 dropped download just asks for the rest, starting at the last byte it got.
@@ -93,9 +113,10 @@ CPace matches the X25519 test vectors in the draft.
 - **The person you send to.** Once they have a file it's theirs.
 - **An infected computer or a bad browser extension.** Those see what you see, and get past
   everything the page does.
-- **Being blocked.** Anyone with the link can lock it or crowd out others, and a broker can block or
-  delay the handshake. They get no files that way. The page says when more than one person has the
-  link open, **New link** gets rid of them.
+- **Being blocked.** Anyone on the brokers can burn a short code by guessing wrong, on purpose or
+  not. If that keeps happening, use the link. Anyone with the link can lock it or crowd out others,
+  and a broker can block or delay the handshake. They get no files that way. The page says when more
+  than one person has the link open, **New link** gets rid of them.
 - **Skipping the words.** If you click through without comparing, the code is all that's left.
 - **Bad files.** The checksum says a file is what was sent, not that it's safe to open. The warning
   goes by the file ending. Zips and normal documents don't get one, and what's inside can still be
@@ -165,7 +186,8 @@ page.
 
 ## Notes
 
-- Send the code separately from the link. Both in one message is only as safe as that message.
+- Send the code separately from the link. Both in one message is only as safe as that message. A
+  short code is all in one, so read it out or show it instead of posting it somewhere.
 - Once the receiver was let in, reloading their page counts as a new person, so that needs a new
   link. Before that they just type the code again.
 - Metadata in other types stays, like HEIC photos, PDFs and Office files. So does everything in

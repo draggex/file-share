@@ -12,7 +12,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-UtANlSJ+wfSLdMwoFgKVl5f+s96oIUzN9MFQLMl/gZs='; style-src 'sha256-dzkNbPGcVk6H5QMfVUmp/JsNSxT6EMyIfwanld+1/HE='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+      content="default-src 'none'; script-src 'sha256-ydCnL8bqX7OIILYQpOPCygYbOZruLNAv0jR1bCY+2Wc='; style-src 'sha256-rhDOmwuZRMCVd3AayooeRaYwxX5QsqsQSu+LtqPJRBg='; connect-src wss://broker.emqx.io:8084/mqtt wss://broker.hivemq.com:8884/mqtt wss://test.mosquitto.org:8081/mqtt; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     />
     <title>File share</title>
     <style>
@@ -142,6 +142,14 @@
         gap: 8px 18px;
         margin-top: 14px;
         font-size: 13px;
+      }
+      #got {
+        margin-top: 12px;
+      }
+      #short,
+      #shortIn {
+        flex: 0 1 300px;
+        width: 300px;
       }
       .opts span[role] {
         display: inline-flex;
@@ -375,6 +383,21 @@
         </div>
       </section>
 
+      <form id="got" autocomplete="off" hidden>
+        <div class="tools code">
+          <label for="shortIn">Got a short code?</label>
+          <input
+            id="shortIn"
+            type="text"
+            maxlength="60"
+            placeholder="1234-word-word-word"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <button class="btn" type="submit">Connect</button>
+        </div>
+      </form>
+
       <div id="msg" aria-live="polite"></div>
 
       <section id="share" hidden>
@@ -398,6 +421,14 @@
               <button class="btn" id="codeNew" type="button">New code</button>
               <button class="btn" id="fresh" type="button">New link</button>
             </div>
+            <div class="tools code">
+              <label for="short" id="shortName" hidden>Short code</label>
+              <input id="short" type="text" readonly hidden />
+              <button class="btn" id="shortNew" type="button">
+                Can't send a link? Use a short code
+              </button>
+            </div>
+            <p class="sum" id="shortState" role="status"></p>
             <p class="sum" id="state" role="status"></p>
           </div>
           <svg id="qr" role="img" aria-label="QR code of the link"></svg>
@@ -448,7 +479,7 @@
       (() => {
         "use strict";
 
-        const DGX_VERSION = "1.5.3";
+        const DGX_VERSION = "1.6.0";
         const BUILD = 418177524;
         const PREFS_KEY = "dgx:share:v1";
 
@@ -622,6 +653,12 @@
 
         function randomId(bytes = 8) {
           return b64(crypto.getRandomValues(new Uint8Array(bytes)));
+        }
+
+        function online() {
+          return (
+            location.protocol !== "file:" && !/^(localhost|127\.|\[::1\])/.test(location.hostname)
+          );
         }
 
         // the link only holds one secret. the room name and the key both come from it, so a broker
@@ -1052,13 +1089,35 @@
             .slice(0, 32);
         }
 
+        // below n, all equally likely
+        function randomBelow(n) {
+          const top = 2 ** 32 - (2 ** 32 % n);
+          let x;
+          do x = crypto.getRandomValues(new Uint32Array(1))[0];
+          while (x >= top);
+          return x % n;
+        }
+
         function randomCode() {
-          // 4294000000 is the last full million that fits, above it some codes would be likelier
-          let n;
-          do n = crypto.getRandomValues(new Uint32Array(1))[0];
-          while (n >= 4294000000);
-          const digits = String(n % 1000000).padStart(6, "0");
+          const digits = String(randomBelow(1000000)).padStart(6, "0");
           return digits.slice(0, 3) + " " + digits.slice(3);
+        }
+
+        // a short code is a number and three words, like 4821-orbit-candle-river. the number only
+        // says where to meet and isn't secret. the words never go anywhere, not even hashed, there
+        // are few enough to try them all. they only go into cpace, that's one guess per meeting
+        function randomShort() {
+          const words = Array.from({ length: 3 }, () => WORDS[randomBelow(WORDS.length)]);
+          return { number: String(1000 + randomBelow(9000)), words: words.join("-") };
+        }
+
+        async function shortRoom(number) {
+          const base = await sha256(text.encode("dgx-share short " + number));
+          return { base, ...(await derive(base)) };
+        }
+
+        function shortKeys(base, shared, from, theirs, ours) {
+          return sessionKeys(base, shared, ["short", from, theirs, ours]);
         }
 
         // same message goes out on every broker, whoever is first wins
@@ -1495,6 +1554,93 @@
           document.title = (pct == null ? "" : pct + "% · ") + "File share";
         }
 
+        let receiving = false; // this page typed a short code and is the other side now
+
+        function readShort(typed) {
+          const parts = typed.toLowerCase().match(/[a-z]+|\d+/g) || [];
+          const [number, ...words] = parts;
+          if (parts.length !== 4 || !/^\d{4}$/.test(number))
+            return { wrong: "A short code is a four-digit number and three words." };
+          const odd = words.find((w) => !WORDS.includes(w));
+          if (odd) return { wrong: `"${odd}" isn't one of the words, look again.` };
+          return { number, words: words.join("-") };
+        }
+
+        // the receiver's half of the short code. answers one meeting per typed code, so somebody
+        // posing as the sender gets one guess, too
+        let looking = null;
+        async function findShort(typed) {
+          const { number, words, wrong } = readShort(typed);
+          if (wrong) return say(wrong);
+          looking?.end();
+          const me = randomId();
+          const mine = (looking = { end });
+          let signal = null;
+          let timer = null;
+          let last = null;
+          let met = false;
+          let openGift = null;
+
+          function end(why) {
+            clearInterval(timer);
+            signal?.close();
+            if (looking === mine) looking = null;
+            if (why) say(why);
+          }
+
+          say("Looking for the sender…", "info");
+          const setup = await shortRoom(number);
+          const pake = await codeShare(words, setup.base);
+          if (looking !== mine) return;
+          const ask = (last = { t: "ask", from: me, share: pake.share });
+          const began = Date.now();
+          let sent = 0;
+
+          signal = openSignal(
+            setup,
+            me,
+            (msg) => onMessage(msg).catch(() => {}),
+            () => {
+              signal && signal.send("host", last);
+            },
+          );
+          timer = setInterval(() => {
+            signal.send("host", last);
+            if (met && Date.now() - sent > 15000)
+              end("The sender didn't accept that. Ask them for a new short code.");
+            else if (!met && Date.now() - began > 12000)
+              say(
+                "Nobody is showing this short code. Is the number right, and is the sender's tab open?",
+              );
+          }, 3000);
+
+          async function onMessage(msg) {
+            if (looking !== mine || msg.to !== ask.share) return;
+            if (msg.t === "meet" && !met) {
+              met = true;
+              sent = Date.now();
+              const shared = await pake.meet(msg.share);
+              const keys = await shortKeys(setup.base, shared, me, ask.share, msg.share);
+              openGift = await keys.aes("host key", "decrypt");
+              last = { ...ask, t: "proof", tag: keys.guestTag };
+              signal.send("host", last);
+              say("Checking the code…", "info");
+            } else if (msg.t === "wrong" && met) {
+              end("That short code was wrong and is burned now. Ask the sender for a new one.");
+            } else if (msg.t === "link" && openGift) {
+              const how = { name: "AES-GCM", iv: new Uint8Array(12) };
+              const plain = await crypto.subtle.decrypt(how, openGift, unb64(msg.box));
+              const { secret, code } = JSON.parse(new TextDecoder().decode(plain));
+              if (looking !== mine || receiving || !/^[\w-]{43}$/.test(secret)) return;
+              end();
+              receiving = true;
+              $("shortIn").value = "";
+              $("send").hidden = $("got").hidden = true;
+              startReceiving(unb64(secret), cleanCode(String(code)));
+            }
+          }
+        }
+
         function startSending() {
           const files = new Map();
           let peers = new Map();
@@ -1506,7 +1652,7 @@
           const aliases = new Map();
           let rows = PAGE;
 
-          $("send").hidden = false;
+          $("send").hidden = $("got").hidden = false;
           isBusy = () => !!guest || [...peers.values()].some((p) => p.words);
 
           async function share() {
@@ -1516,13 +1662,10 @@
             $("url").value = url;
             $("native").hidden = !navigator.share;
             $("share").hidden = false;
-            $("guest").hidden = true;
+            $("guest").hidden = $("got").hidden = true;
             setCode(randomCode());
             // no point in a code for a phone that can't open the address
-            if (
-              location.protocol === "file:" ||
-              /^(localhost|127\.|\[::1\])/.test(location.hostname)
-            ) {
+            if (!online()) {
               $("qr").toggleAttribute("hidden", true);
               say(
                 "This page isn't online yet, so the link only works on this computer. Put it on a " +
@@ -1552,6 +1695,7 @@
           function forget() {
             clearTimeout(ending);
             ending = null;
+            closeShort();
             link?.signal?.close();
             link?.secret.fill(0);
             guest?.token.fill(0);
@@ -1599,6 +1743,86 @@
             say("Everything was received. The link, the keys and the file list are wiped.", "info");
           }
 
+          // another way in for when the link can't be sent. whoever knows the words gets the link and
+          // the code, sealed, and then goes through the same door as everybody else
+          async function openShort() {
+            const mine = link;
+            closeShort();
+            const { number, words } = randomShort();
+            const short = (mine.short = { words, asks: new Map(), tried: false, won: null });
+            $("short").value = number + "-" + words;
+            $("short").hidden = $("shortName").hidden = false;
+            $("shortNew").textContent = "New short code";
+            $("shortState").textContent =
+              `Open ${online() ? location.host + location.pathname : "this page"} on the other device ` +
+              "and type it in there. It works once, and one wrong try burns it.";
+            const setup = await shortRoom(number);
+            if (mine.short !== short) return;
+            short.base = setup.base;
+            const on = (msg) => onShort(mine, short, msg).catch(() => {});
+            short.signal = openSignal(setup, "host", on, () => {});
+          }
+
+          function closeShort(why = "") {
+            link?.short?.signal?.close();
+            if (link) link.short = null;
+            $("short").value = "";
+            $("short").hidden = $("shortName").hidden = true;
+            $("shortNew").textContent = "Can't send a link? Use a short code";
+            $("shortState").textContent = why;
+          }
+
+          async function onShort(mine, short, msg) {
+            if (mine.short !== short || guest) return;
+            if (!/^[\w-]{11}$/.test(msg.from) || !/^[\w-]{43}$/.test(msg.share)) return;
+            const key = msg.from + " " + msg.share;
+            const ask = short.asks.get(key);
+            const reply = (more) => short.signal.send(msg.from, { to: msg.share, ...more });
+
+            if (msg.t === "ask" && !short.tried) {
+              if (ask) return ask.ours && reply({ t: "meet", share: ask.ours });
+              const fresh = {};
+              short.asks.set(key, fresh);
+              // these cost nothing and tell nothing, so there's no reason to keep many
+              if (short.asks.size > 20) short.asks.delete(short.asks.keys().next().value);
+              fresh.pake = await codeShare(short.words, short.base);
+              fresh.ours = fresh.pake.share;
+              reply({ t: "meet", share: fresh.ours });
+            } else if (msg.t === "proof" && ask?.ours) {
+              if (short.won === ask) return ask.sealed && reply({ t: "link", box: ask.sealed });
+              // the one guess. taken before anything is checked, or many at once would all count
+              if (short.tried) return;
+              short.tried = true;
+              let keys = null;
+              try {
+                const shared = await ask.pake.meet(msg.share);
+                keys = await shortKeys(short.base, shared, msg.from, msg.share, ask.ours);
+              } catch {
+                // not a proper point, same as wrong words
+              }
+              if (mine.short !== short) return;
+              if (!keys || !sameTag(msg.tag, keys.guestTag)) {
+                await reply({ t: "wrong" });
+                return closeShort(
+                  "Someone typed a wrong short code, so it's burned. If that was a typo, make a new one. " +
+                    "If it keeps happening, somebody is trying codes, better send the link then.",
+                );
+              }
+              short.won = ask;
+              // this key is only ever used for this one message
+              const key = await keys.aes("host key", "encrypt");
+              const gift = JSON.stringify({ secret: b64(mine.secret), code: mine.code });
+              const how = { name: "AES-GCM", iv: new Uint8Array(12) };
+              ask.sealed = b64(
+                new Uint8Array(await crypto.subtle.encrypt(how, key, text.encode(gift))),
+              );
+              if (mine.short !== short) return;
+              reply({ t: "link", box: ask.sealed });
+              $("shortState").textContent =
+                "The short code was right and is used up now. Compare the safety words next.";
+            }
+          }
+
           function drawState() {
             if (!link) return;
             const n = link.tries;
@@ -1636,6 +1860,7 @@
           // adding and changing takes a moment with big photos, so it's one after the other
           let work = Promise.resolve();
           function add(list) {
+            if (receiving) return;
             work = work.then(() => addNow(list)).catch(() => say("Couldn't add these files."));
           }
 
@@ -1978,6 +2203,7 @@
           function letIn(p) {
             const before = guest.peer;
             guest.peer = p;
+            closeShort();
             if (before) drop(before);
             for (const other of [...peers.values()]) {
               if (other === p) continue;
@@ -2120,6 +2346,7 @@
           }
 
           setInterval(() => {
+            if (receiving) return;
             const job = guest?.peer?.job;
             if (job) draw();
             stayAwake(!!job);
@@ -2219,6 +2446,12 @@
           $("codeNew").addEventListener("click", () => setCode(randomCode()));
           $("relink").addEventListener("click", relink);
           $("fresh").addEventListener("click", relink);
+          $("shortNew").addEventListener("click", openShort);
+          $("short").addEventListener("focus", () => $("short").select());
+          $("got").addEventListener("submit", (e) => {
+            e.preventDefault();
+            findShort($("shortIn").value);
+          });
           $("url").addEventListener("focus", () => $("url").select());
           $("copy").addEventListener("click", () => {
             navigator.clipboard.writeText($("url").value).then(
@@ -2365,7 +2598,7 @@
 
         const USED = "This link was already used. Ask the sender for a new one.";
 
-        async function startReceiving(secret) {
+        async function startReceiving(secret, given = "") {
           const me = randomId();
           const files = new Map();
           let incoming = [];
@@ -2381,6 +2614,7 @@
           let box = null;
           let hello = null;
           let typed = 0;
+          let gifts = 3; // how often the code that came with a short code goes out by itself
           let checking = false; // a code was sent and there's no answer yet
           let compare = null; // the box with the safety words
           let confirmed = false; // the words are the same
@@ -2498,6 +2732,7 @@
             secret.fill(0);
             token?.fill(0);
             token = null;
+            given = "";
             $("codeIn").value = "";
           }
 
@@ -2526,6 +2761,11 @@
               hello = msg;
               proof = null;
               if (msg.mode === "resume") return token ? answer(mine, msg) : stop(USED);
+              if (given && gifts-- > 0) {
+                checking = true;
+                say("Checking the code…", "info");
+                return answer(mine, msg, given);
+              }
               if (typed >= MAX_TYPED)
                 return stop("Too many codes that didn't work. Ask the sender for a new link.");
               // every typed code is good for one answer. if it went out again on its own, someone
@@ -2544,6 +2784,7 @@
               $("codeIn").focus();
             } else if (msg.t === "wrong") {
               checking = false;
+              given = "";
               $("codeIn").value = "";
               left = Number(msg.left) || 0;
             } else if (msg.t === "locked") {
