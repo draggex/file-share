@@ -68,8 +68,8 @@ CPace matches the X25519 test vectors in the draft.
 - **Someone with the link and the code.** You still see their safety words and have to let them in.
   Click **Deny** and the code changes.
 - **A fake sender.** Someone on your network who has the link can pose as the sender. Every code you
-  type is good for one guess on their side, after 10 the page gives up. They can't show the right
-  safety words.
+  type is good for one guess on their side, after 10 the receiving page gives up. That's a counter
+  in a tab as well, reloading starts it again. They can't show the right safety words.
 - **The brokers.** They can block or delay the handshake, but can't read or change it. The transfer
   itself doesn't go through them.
 - **Someone in the middle.** The keys are tied to this one connection, and the safety words would
@@ -113,7 +113,8 @@ Nobody has audited this. For things that could get someone hurt, use something t
   the part of the link after the `#`.
 - **The brokers** see the public IP of both sides, that they use the same room, and when. They're
   public, so others connected to them may see the room name and the timing as well, but not the IPs.
-  The two browsers have to find each other somehow.
+  The room name is derived from the secret with HKDF, the secret itself never shows up there and
+  can't be worked out from it. The two browsers have to find each other somehow.
 - **The other side** doesn't get your public IP from this page. Only local addresses are exchanged,
   and browsers normally hide those behind random `.local` names (mDNS). With IPv6, devices on the
   same network can see each other's address anyway.
@@ -182,7 +183,10 @@ page.
   keep devices apart, and some networks and VPNs block the `.local` names (mDNS). Then it doesn't
   work, there is no way around it built in.
 - Up to 10,000 files at once. The list shows 500 and has a button for more.
-- Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer.
+- Needs Chrome or Edge 133, Firefox 130 or Safari 17.5, or newer. Those numbers come from what the
+  browsers support. Tested so far: Chromium with automated tests, and a photo from a PC to Safari on
+  a real iPhone. Not tested yet: Firefox, big files on an iPhone and what happens when the phone is
+  locked halfway.
 - Firefox and Safari have no save dialog for pages, so big files go to a private scratch folder
   first. The copy is deleted five minutes after the file was saved, or the next time the page is
   opened if the tab was closed before that. Safari before 26 keeps them in memory instead.
